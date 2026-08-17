@@ -2,9 +2,9 @@ export const MAP_W = 512;
 export const MAP_H = 512;
 export const TILE = 32;
 
-/** minutes simulées par seconde réelle (×1). 1 journée = 4 min réelles. */
-export const MINS_PER_SEC = 6;
-export const SPEEDS = [0, 1, 2, 3];
+/** minutes simulées par seconde réelle (×1). 1 journée = 2 h réelles (1440 min / 7200 s). */
+export const MINS_PER_SEC = 0.2;
+export const SPEEDS = [0, 1, 2, 3, 4, 5, 6];
 
 /** 1 saison = 12 jours, 1 année (calendrier & âge adulte) = 48 jours. */
 export const YEAR_DAYS = 48;
@@ -20,17 +20,60 @@ export const SEASONS = ["Printemps", "Été", "Automne", "Hiver"];
 export const T = { GRASS: 0, DIRT: 1, SAND: 2, WATER: 3, ROCK: 4 } as const;
 export const TERRAIN_NAMES = ["Herbe", "Terre", "Sable", "Eau", "Roche"];
 
-export type Res = "wood" | "food" | "rock" | "steel";
-export const RES_ORDER: Res[] = ["wood", "food", "rock", "steel"];
+/* ===================== RESSOURCES ===================== */
+export type OreKind = "copper" | "iron" | "silver" | "gold" | "crystal";
+export type StoneKind = "granite" | "limestone" | "marble" | "basalt" | "sandstone";
+export type ToolKind = "axe" | "pick" | "hammer" | "hoe" | "chisel";
+
+export type Res =
+  | "wood" | "food" | "rock" | "steel" | "sapling"
+  | OreKind | StoneKind;
+
+export const CORE_RES: Res[] = ["wood", "food", "rock", "steel", "sapling"];
+export const ORE_ORDER: OreKind[] = ["copper", "iron", "silver", "gold", "crystal"];
+export const STONE_ORDER: StoneKind[] = ["granite", "limestone", "marble", "basalt", "sandstone"];
+export const TOOL_ORDER: ToolKind[] = ["axe", "pick", "hammer", "hoe", "chisel"];
+export const RES_ORDER: Res[] = [...CORE_RES, ...ORE_ORDER, ...STONE_ORDER];
+
 export const RES_INFO: Record<Res, { label: string; color: string; desc: string }> = {
   wood: { label: "Bois", color: "#b98542", desc: "Bois" },
   food: { label: "Repas", color: "#d98f4e", desc: "Repas" },
   rock: { label: "Pierre", color: "#9aa0a8", desc: "Pierre" },
   steel: { label: "Acier", color: "#aebfd0", desc: "Acier" },
+  sapling: { label: "Pousse", color: "#8fb565", desc: "Pousse d'arbre à replanter" },
+  copper: { label: "Cuivre", color: "#d98a4e", desc: "Minerai — hache" },
+  iron: { label: "Fer", color: "#8fa3b8", desc: "Minerai — pioche" },
+  silver: { label: "Argent", color: "#d9dde3", desc: "Minerai — marteau" },
+  gold: { label: "Or", color: "#e8c34e", desc: "Minerai — houe" },
+  crystal: { label: "Cristal", color: "#7fd9c9", desc: "Minerai — burin" },
+  granite: { label: "Granit", color: "#9aa0a8", desc: "Roche — hache" },
+  limestone: { label: "Calcaire", color: "#d9cfae", desc: "Roche — houe" },
+  marble: { label: "Marbre", color: "#e8e6e0", desc: "Roche — marteau" },
+  basalt: { label: "Basalte", color: "#55595f", desc: "Roche — pioche" },
+  sandstone: { label: "Grès", color: "#d9975b", desc: "Roche — burin" },
+};
+
+/* Régions : chaque zone de la carte est riche d'une roche et d'un minerai. */
+export const REGION_NAMES = ["Nord-Ouest", "Nord-Est", "Sud-Ouest", "Sud-Est", "Centre"];
+export const STONE_OF_REGION: StoneKind[] = ["granite", "limestone", "marble", "basalt", "sandstone"];
+export const ORE_OF_REGION: OreKind[] = ["copper", "iron", "silver", "gold", "crystal"];
+
+/* ===================== OUTILS ===================== */
+export interface ToolDef {
+  id: ToolKind; label: string; ore: OreKind; stone: StoneKind; wood: number;
+  work: "chop" | "mine" | "build" | "grow" | "all"; mult: number; desc: string;
+}
+export const TOOLS: Record<ToolKind, ToolDef> = {
+  axe: { id: "axe", label: "Hache de cuivre", ore: "copper", stone: "granite", wood: 5, work: "chop", mult: 1.6, desc: "Bûcheron +60 %" },
+  pick: { id: "pick", label: "Pioche de fer", ore: "iron", stone: "basalt", wood: 5, work: "mine", mult: 1.6, desc: "Minage +60 %" },
+  hammer: { id: "hammer", label: "Marteau d'argent", ore: "silver", stone: "marble", wood: 5, work: "build", mult: 1.6, desc: "Construction +60 %" },
+  hoe: { id: "hoe", label: "Houe d'or", ore: "gold", stone: "limestone", wood: 5, work: "grow", mult: 1.6, desc: "Agriculture +60 %" },
+  chisel: { id: "chisel", label: "Burin de cristal", ore: "crystal", stone: "sandstone", wood: 5, work: "all", mult: 1.35, desc: "Tout travail +35 %" },
 };
 
 export type ObjKind =
   | "tree" | "rock" | "steel" | "bush" | "flower"
+  | "mine" | "vein" | "sapling"
   | "wall" | "stoneWall" | "steelWall" | "door" | "steelDoor"
   | "campfire" | "kitchen" | "turret" | "trap" | "trapIED"
   | "item" | "plot" | "greenhouse" | "zone" | "floorWood" | "stoneFloor"
@@ -48,6 +91,7 @@ export interface GObj {
   cooldown?: number; angle?: number; hasBerries?: boolean;
   occupied?: string; sleepers?: number[];
   timer?: number; corpseName?: string; corpseTeam?: string;
+  stone?: StoneKind; vein?: OreKind;
 }
 
 export type SkillKey = "construction" | "agriculture" | "minage" | "cuisine" | "soins" | "combat";
@@ -126,6 +170,7 @@ export interface Pawn {
   age: number; birthday: number;
   partnerId: number | null; pregnant: number | null; parentIds: number[];
   skills: Record<SkillKey, { xp: number; level: number }>;
+  inherited: boolean;
   works: Record<WorkKey, boolean>;
   job: Job | null; path: { x: number; y: number }[] | null; pi: number;
   targetObj?: number | null; targetPawn?: number | null;
@@ -159,7 +204,7 @@ export const BUILD_DEFS: Record<string, BuildDef> = {
   trapIED: { id: "trapIED", name: "Piège explosif", short: "Explosif", cat: "defense", tech: "meca", cost: { steel: 2, wood: 1 }, hp: 20, desc: "75 dégâts. Une détonation qui calme.", block: 0, paint: true },
   turret: { id: "turret", name: "Tourelle", short: "Tourelle", cat: "defense", tech: "meca", cost: { steel: 4 }, hp: 120, desc: "Tire seule sur les assaillants à 8 cases.", block: 1 },
 
-  bedroll: { id: "bedroll", name: "Sac de couchage", short: "Sac", cat: "vie", tech: "innate", cost: { wood: 2 }, hp: 30, desc: "Sommeil rustique (repos ×0,8).", block: 0 },
+  bedroll: { id: "bedroll", name: "Sac de couchage", short: "Sac", cat: "vie", tech: "innate", cost: { wood: 2 }, hp: 30, desc: "Sommeil rustique.", block: 0 },
   bed: { id: "bed", name: "Lit", short: "Lit", cat: "vie", tech: "innate", cost: { wood: 6 }, hp: 50, desc: "Un vrai sommeil réparateur.", block: 0 },
   bigBed: { id: "bigBed", name: "Grand lit", short: "Grand lit", cat: "vie", tech: "meca", cost: { wood: 12 }, hp: 70, desc: "Deux places. Pour les couples.", block: 0 },
   hospital: { id: "hospital", name: "Lit médicalisé", short: "Hôpital", cat: "vie", tech: "erudition", cost: { wood: 6, steel: 3 }, hp: 60, desc: "Guérison ×2 et soins actifs des blessés.", block: 0 },
@@ -175,7 +220,9 @@ export const BUILD_DEFS: Record<string, BuildDef> = {
   kitchen: { id: "kitchen", name: "Cuisine", short: "Cuisine", cat: "production", tech: "meca", cost: { wood: 6, rock: 6 }, hp: 70, desc: "Cuisine deux fois plus vite qu'un feu de camp.", block: 1, light: 6 },
   well: { id: "well", name: "Puits", short: "Puits", cat: "production", tech: "pierre", cost: { rock: 6 }, hp: 80, desc: "+8 % vitesse agricole (max +24 %).", block: 1 },
   workbench: { id: "workbench", name: "Atelier", short: "Atelier", cat: "production", tech: "forge", cost: { wood: 8 }, hp: 70, desc: "+8 % vitesse de construction (max +24 %).", block: 1 },
-  forge: { id: "forge", name: "Forge", short: "Forge", cat: "production", tech: "forge", cost: { rock: 8, steel: 2 }, hp: 90, desc: "+8 % vitesse de minage (max +24 %).", block: 1, light: 3 },
+  forge: { id: "forge", name: "Forge", short: "Forge", cat: "production", tech: "forge", cost: { rock: 8, steel: 2 }, hp: 90, desc: "+8 % minage et débloque la fabrication d'outils.", block: 1, light: 3 },
+  mine: { id: "mine", name: "Mine", short: "Mine", cat: "production", tech: "pierre", cost: { wood: 6, rock: 4 }, hp: 120, desc: "Les mineurs en tirent pierre, roche régionale et parfois du minerai.", block: 1 },
+  sapling: { id: "sapling", name: "Planter un arbre", short: "Arbre", cat: "production", tech: "innate", cost: { sapling: 1 }, hp: 5, desc: "Replantez une pousse pour reboiser (croît en 3 étapes).", block: 0, paint: true },
   school: { id: "school", name: "École", short: "École", cat: "production", tech: "erudition", cost: { wood: 10 }, hp: 70, desc: "Les enfants apprennent vite ; recherche ×2.", block: 1 },
   windmill: { id: "windmill", name: "Éolienne", short: "Éolienne", cat: "production", tech: "or", cost: { wood: 8, steel: 4 }, hp: 100, desc: "+6 % vitesse de travail globale (max +18 %).", block: 1 },
 
@@ -192,7 +239,7 @@ export const CAT_LABELS: Record<BuildCat, string> = {
 /* ===================== TECHNOLOGIES ===================== */
 export interface TechDef { id: TechId; name: string; cost: number; req: TechId | null; desc: string; unlocks: string[] }
 export const TECHS: TechDef[] = [
-  { id: "pierre", name: "Taille de pierre", cost: 30, req: null, desc: "La pierre taillée élève des murs qui défient le temps.", unlocks: ["stoneWall", "well"] },
+  { id: "pierre", name: "Taille de pierre", cost: 30, req: null, desc: "La pierre taillée élève des murs qui défient le temps.", unlocks: ["stoneWall", "well", "mine"] },
   { id: "forge", name: "Forge", cost: 70, req: "pierre", desc: "Le métal rougi transforme la colonie en place forte.", unlocks: ["forge", "workbench", "steelWall", "steelDoor", "lamp"] },
   { id: "meca", name: "Mécanique", cost: 110, req: "forge", desc: "Rouages et poudre : la défense devient une science.", unlocks: ["turret", "trapIED", "kitchen", "bigBed"] },
   { id: "erudition", name: "Érudition", cost: 150, req: "meca", desc: "Savoir soigner, cultiver et instruire change tout.", unlocks: ["school", "hospital", "greenhouse", "recTable"] },
@@ -249,6 +296,7 @@ export const COLONY_NAMES = ["Terres Brisées", "Havre Gris", "Bastion d'Ambre",
 export interface FxState {
   agri: number; cons: number; mine: number; allWork: number; mood: number;
   wander: number; heal: number; research: number; cook: number; school: boolean;
+  forge: boolean;
 }
 
 export interface GameState {
@@ -263,6 +311,7 @@ export interface GameState {
   stockpile: Set<string>;
   reserved: Map<number, number>;
   resources: Record<Res, number>;
+  tools: Record<ToolKind, number>;
   research: { points: number; current: TechId | null; done: TechId[] };
   fx: FxState;
   particles: { x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; size: number }[];

@@ -1,15 +1,16 @@
 import {
   ADULT_AGE, BUILD_DEFS, CHILD_AGE_MULT, COLONIST_NAMES, COLONY_NAMES, DIFFICULTIES,
-  MAP_H, MAP_W, MINS_PER_SEC, POP_CAP, PREGNANCY_DAYS, RAIDER_NAMES, RES_INFO,
-  SEASON_DAYS, SKILL_ORDER, STORYTELLERS, TECHS, TRAITS, TRAIT_IDS, YEAR_DAYS,
+  MAP_H, MAP_W, MINS_PER_SEC, ORE_OF_REGION, ORE_ORDER, POP_CAP, PREGNANCY_DAYS, RAIDER_NAMES, RES_INFO,
+  RES_ORDER, SEASON_DAYS, SKILL_ORDER, STONE_OF_REGION, STONE_ORDER, STORYTELLERS, TECHS, TOOLS, TOOL_ORDER,
+  TRAITS, TRAIT_IDS, YEAR_DAYS,
 } from "./types";
 import type {
-  FxState, GameState, GObj, ObjKind, Pawn, Res, SkillKey,
-  TechId, Temperament, TraitDef, WorkKey,
+  FxState, GameState, GObj, ObjKind, OreKind, Pawn, Res, SkillKey, StoneKind,
+  TechId, Temperament, ToolKind, TraitDef, WorkKey,
 } from "./types";
 import {
   adjacentFree, blockValue, dist, findPath, genTerrain, idx, inMap,
-  mulberry32, nearestFreeNear, rebuildBlock, setBlockAt, terrainWalkable,
+  mulberry32, nearestFreeNear, rebuildBlock, regionOf, setBlockAt, terrainWalkable,
 } from "./world";
 import { sfx } from "./audio";
 
@@ -79,6 +80,8 @@ function computeMood(s: GameState, p: Pawn): number {
 
 /* ============================ Compétences ============================ */
 const xpNext = (lv: number) => Math.floor(35 * Math.pow(lv + 1, 1.35));
+/** XP requise pour passer du niveau `lv` au suivant (pour l'UI). */
+export const xpForLevel = (lv: number) => xpNext(lv);
 function gainXp(s: GameState, p: Pawn, sk: SkillKey, amt: number) {
   const skill = p.skills[sk];
   skill.xp += amt * (tMod(p, "xpMult") || 1);
@@ -110,6 +113,17 @@ const HAIR_TONES = ["#3a2a1e", "#5c3d24", "#8a6a3e", "#222", "#b8b0a0", "#7a3b24
 function makeSkills(rng: () => number, child = false): Pawn["skills"] {
   const out = {} as Pawn["skills"];
   for (const k of SKILL_ORDER) out[k] = { xp: 0, level: child ? 0 : Math.floor(rng() * (rand() < 0.3 ? 7 : 4)) };
+  return out;
+}
+
+/** L'ADN transmet une part des compétences (XP) des parents à l'enfant. */
+function inheritSkills(rng: () => number, parents: Pawn[]): Pawn["skills"] {
+  const out = {} as Pawn["skills"];
+  for (const k of SKILL_ORDER) {
+    const best = Math.max(...parents.map((p) => p.skills[k].level), 0);
+    const level = Math.floor(best * 0.35);
+    out[k] = { level, xp: level > 0 ? Math.floor(rng() * xpNext(level) * 0.5) : 0 };
+  }
   return out;
 }
 
@@ -168,7 +182,8 @@ function makePawn(s: GameState, opts: {
     traits, memories: [],
     age, birthday: Math.floor(rng() * YEAR_DAYS),
     partnerId: null, pregnant: null, parentIds: (opts.parents ?? []).map((q) => q.id),
-    skills: makeSkills(rng, child),
+    skills: opts.parents && opts.parents.length ? inheritSkills(rng, opts.parents) : makeSkills(rng, child),
+    inherited: !!(opts.parents && opts.parents.length),
     works,
     job: null, path: null, pi: 0,
     carrying: undefined, carry: null,
@@ -209,13 +224,13 @@ function removeObject(s: GameState, id: number) {
 
 /* ============================ Effets globaux des bâtiments ============================ */
 export function recomputeFx(s: GameState) {
-  const f: FxState = { agri: 0, cons: 0, mine: 0, allWork: 0, mood: 0, wander: 1, heal: 1, research: 1, cook: 1, school: false };
+  const f: FxState = { agri: 0, cons: 0, mine: 0, allWork: 0, mood: 0, wander: 1, heal: 1, research: 1, cook: 1, school: false, forge: false };
   for (const o of s.objects.values()) {
     if (o.bp) continue;
     switch (o.kind) {
       case "well": f.agri = Math.min(0.24, f.agri + 0.08); break;
       case "workbench": f.cons = Math.min(0.24, f.cons + 0.08); break;
-      case "forge": f.mine = Math.min(0.24, f.mine + 0.08); break;
+      case "forge": f.mine = Math.min(0.24, f.mine + 0.08); f.forge = true; break;
       case "windmill": f.allWork = Math.min(0.18, f.allWork + 0.06); break;
       case "monument": f.mood += 4; break;
       case "lighthouse": f.wander = Math.max(0.35, f.wander * 0.6); break;
@@ -233,6 +248,11 @@ export function createGame(storytellerIdx: number, diffIdx: number, colonyName: 
   const seed = Math.floor(rand() * 1e9);
   const rng = mulberry32(seed);
   const { terrain, noise, spawn } = genTerrain(seed);
+  const resources = {} as Record<Res, number>;
+  for (const r of RES_ORDER) resources[r] = 0;
+  resources.wood = 60; resources.food = 26; resources.rock = 30; resources.steel = 6; resources.sapling = 3;
+  const tools = {} as Record<ToolKind, number>;
+  for (const t of TOOL_ORDER) tools[t] = 0;
   const s: GameState = {
     seed, rng, storyteller: storytellerIdx, diffMult: DIFFICULTIES[diffIdx].mult,
     colonyName: colonyName || COLONY_NAMES[0],
@@ -240,9 +260,9 @@ export function createGame(storytellerIdx: number, diffIdx: number, colonyName: 
     terrain, noise, block: new Uint8Array(MAP_W * MAP_H),
     pawns: [], objects: new Map(), tileObj: new Map(), nextId: 1,
     stockpile: new Set(), reserved: new Map(),
-    resources: { wood: 60, food: 26, rock: 30, steel: 6 },
+    resources, tools,
     research: { points: 0, current: null, done: [] },
-    fx: { agri: 0, cons: 0, mine: 0, allWork: 0, mood: 0, wander: 1, heal: 1, research: 1, cook: 1, school: false },
+    fx: { agri: 0, cons: 0, mine: 0, allWork: 0, mood: 0, wander: 1, heal: 1, research: 1, cook: 1, school: false, forge: false },
     particles: [], shake: 0, flash: 0,
     nextRaidDay: 0, nextWanderDay: 0, coupleT: 60, researchT: 0,
     logs: [], kills: 0, wealth: 0, spawn, gameOver: null,
@@ -260,7 +280,14 @@ export function createGame(storytellerIdx: number, diffIdx: number, colonyName: 
     const x = Math.floor(rng() * MAP_W), y = Math.floor(rng() * MAP_H);
     if (s.terrain[idx(x, y)] !== 4 && !terrainWalkable(terrain[idx(x, y)])) continue;
     if (s.tileObj.has(`${x},${y}`)) continue;
-    makeObj(s, "rock", x, y, { hp: 40, maxHp: 40 });
+    makeObj(s, "rock", x, y, { hp: 40, maxHp: 40, stone: STONE_OF_REGION[regionOf(x, y)] });
+  }
+  // filons de minerai : chaque région abrite son propre minerai
+  for (let i = 0; i < 75; i++) {
+    const x = Math.floor(rng() * MAP_W), y = Math.floor(rng() * MAP_H);
+    if (!terrainWalkable(terrain[idx(x, y)]) || s.tileObj.has(`${x},${y}`)) continue;
+    if (Math.hypot(x - spawn.x, y - spawn.y) < 8) continue;
+    makeObj(s, "vein", x, y, { hp: 45, maxHp: 45, vein: ORE_OF_REGION[regionOf(x, y)] });
   }
   for (let i = 0; i < 90; i++) {
     const x = Math.floor(rng() * MAP_W), y = Math.floor(rng() * MAP_H);
@@ -468,8 +495,13 @@ function findJob(s: GameState, p: Pawn) {
     let best: GObj | null = null, bd = 1e9;
     for (const o of s.objects.values()) {
       if (o.kind !== "item" || o.bp || s.reserved.has(o.id)) continue;
-      if (o.res === "flower" && !p.works.care) continue;
-      if (o.res !== "flower" && o.res !== "food" && s.resources.food < 4) continue;
+      const isFlower = o.res === "flower";
+      if (isFlower && !p.works.care) continue;
+      // par famine, on ne transporte que l'essentiel (repas, minerais, pousses, acier)
+      const r = o.res as Res;
+      const priority = isFlower || r === "food" || r === "steel" || r === "sapling" ||
+        (ORE_ORDER as string[]).includes(r) || (STONE_ORDER as string[]).includes(r);
+      if (!priority && s.resources.food < 4) continue;
       const d = dist(o.x, o.y, p.x, p.y);
       if (d < bd) { bd = d; best = o; }
     }
@@ -488,7 +520,7 @@ function findJob(s: GameState, p: Pawn) {
       if (o.bp) {
         continue;
       } else if (o.kind === "tree") { if (!p.works.chop) continue; }
-      else if (o.kind === "rock" || o.kind === "steel") { if (!p.works.mine) continue; }
+      else if (o.kind === "rock" || o.kind === "steel" || o.kind === "vein" || o.kind === "mine") { if (!p.works.mine) continue; }
       else if (o.kind === "bush" || o.kind === "flower") {
         if (!p.works.forage || !o.hasBerries) continue;
         if (o.kind === "bush" && p.needs.food < 0.35) continue;
@@ -512,6 +544,8 @@ function findJob(s: GameState, p: Pawn) {
         p.stateLabel = bestW.o.kind === "tree" ? "Coupe du bois"
           : bestW.o.kind === "rock" ? "Extrait de la pierre"
           : bestW.o.kind === "steel" ? "Récupère de l'acier"
+          : bestW.o.kind === "vein" ? "Extrait du minerai"
+          : bestW.o.kind === "mine" ? "Travaille à la mine"
           : bestW.o.kind === "bush" ? "Cueille des baies"
           : bestW.o.kind === "flower" ? "Cueille des fleurs"
           : "Sème";
@@ -580,18 +614,34 @@ function moveAlong(s: GameState, p: Pawn, dt: number): boolean {
 
 /* ============================ Travail sur chantier / ressources ============================ */
 const WORK_SKILL: Partial<Record<ObjKind, SkillKey>> = {
-  tree: "agriculture", rock: "minage", steel: "minage", bush: "agriculture", flower: "soins", plot: "agriculture", greenhouse: "agriculture",
+  tree: "agriculture", rock: "minage", steel: "minage", vein: "minage", mine: "minage",
+  bush: "agriculture", flower: "soins", plot: "agriculture", greenhouse: "agriculture",
 };
 const WORK_MAX: Partial<Record<ObjKind, number>> = {
-  tree: 4.2, rock: 5.5, steel: 4.5, bush: 2.6, flower: 2.2, plot: 2.4, greenhouse: 2.4,
+  tree: 4.2, rock: 5.5, steel: 4.5, vein: 6, mine: 7, bush: 2.6, flower: 2.2, plot: 2.4, greenhouse: 2.4,
 };
 
 function fxForKind(s: GameState, k: ObjKind): number {
   let f = 1 + s.fx.allWork;
   if (k === "tree") f *= 1 + s.fx.mine;
-  if (k === "rock" || k === "steel") f *= 1 + s.fx.mine;
+  if (k === "rock" || k === "steel" || k === "vein" || k === "mine") f *= 1 + s.fx.mine;
   if (k === "plot" || k === "greenhouse" || k === "bush") f *= 1 + s.fx.agri;
   return f;
+}
+
+/** Bonus des outils forgés, selon la nature du travail en cours. */
+function toolMultFor(s: GameState, o: GObj, isBp: boolean): number {
+  let m = 1;
+  const has = (t: ToolKind) => (s.tools[t] ?? 0) > 0;
+  if (has("chisel")) m *= TOOLS.chisel.mult;
+  if (isBp) { if (has("hammer")) m *= TOOLS.hammer.mult; return m; }
+  switch (o.kind) {
+    case "tree": if (has("axe")) m *= TOOLS.axe.mult; break;
+    case "rock": case "steel": case "vein": case "mine": if (has("pick")) m *= TOOLS.pick.mult; break;
+    case "plot": case "greenhouse": case "bush": case "flower": if (has("hoe")) m *= TOOLS.hoe.mult; break;
+    default: break;
+  }
+  return m;
 }
 
 function finishWork(s: GameState, p: Pawn, o: GObj) {
@@ -599,6 +649,11 @@ function finishWork(s: GameState, p: Pawn, o: GObj) {
     case "tree": {
       const amt = 12 + Math.floor(rand() * 8);
       spawnItem(s, o.x, o.y, "wood", amt);
+      // une pousse pour reboiser
+      if (rand() < 0.45) {
+        spawnItem(s, o.x, o.y, "sapling", 1);
+        addLog(s, `${p.name} a récupéré une pousse d'arbre.`, "info");
+      }
       gainXp(s, p, "agriculture", 22);
       removeObject(s, o.id);
       break;
@@ -606,6 +661,7 @@ function finishWork(s: GameState, p: Pawn, o: GObj) {
     case "rock": {
       const amt = 10 + Math.floor(rand() * 7);
       spawnItem(s, o.x, o.y, "rock", amt);
+      if (o.stone) spawnItem(s, o.x, o.y, o.stone, 3 + Math.floor(rand() * 3));
       gainXp(s, p, "minage", 24);
       removeObject(s, o.id);
       break;
@@ -615,6 +671,26 @@ function finishWork(s: GameState, p: Pawn, o: GObj) {
       spawnItem(s, o.x, o.y, "steel", amt);
       gainXp(s, p, "minage", 26);
       removeObject(s, o.id);
+      break;
+    }
+    case "vein": {
+      if (o.vein) spawnItem(s, o.x, o.y, o.vein, 2 + Math.floor(rand() * 3));
+      spawnItem(s, o.x, o.y, "rock", 3);
+      gainXp(s, p, "minage", 30);
+      removeObject(s, o.id);
+      addLog(s, `Filon de ${o.vein ? RES_INFO[o.vein].label.toLowerCase() : "minerai"} épuisé.`, "info");
+      break;
+    }
+    case "mine": {
+      spawnItem(s, o.x, o.y, "rock", 6 + Math.floor(rand() * 5));
+      const reg = regionOf(o.x, o.y);
+      spawnItem(s, o.x, o.y, STONE_OF_REGION[reg], 2 + Math.floor(rand() * 2));
+      if (rand() < 0.16) {
+        const ore = ORE_OF_REGION[reg];
+        spawnItem(s, o.x, o.y, ore, 1 + Math.floor(rand() * 2));
+        addLog(s, `La mine a révélé du ${RES_INFO[ore].label.toLowerCase()} !`, "good");
+      }
+      gainXp(s, p, "minage", 28);
       break;
     }
     case "bush": {
@@ -649,6 +725,7 @@ function progressWork(s: GameState, p: Pawn, o: GObj, dt: number) {
   let rate = (0.8 + p.skills.construction.level * 0.12) * (tMod(p, "workSpeed") || 1) * (0.75 + p.mood / 200);
   if (o.bp) rate *= 1 + s.fx.cons + s.fx.allWork;
   else rate *= fxForKind(s, o.kind);
+  rate *= toolMultFor(s, o, !!o.bp);
   p.workT += dt * rate;
   if (o.bp) {
     o.bp.work += dt * rate;
@@ -1314,6 +1391,17 @@ export function update(s: GameState, dtReal: number, speedIdx: number, paused: b
       o.growth = (o.growth ?? 0) + g;
       if (o.growth >= 1) { o.plotState = 2; o.growth = 1; }
     }
+    // pousse plantée → arbre (3 étapes)
+    if (o.kind === "sapling" && !o.bp) {
+      let g = 0.0011 * simMin * (1 + s.fx.agri);
+      if (s.season === 3) g *= 0.3;
+      o.growth = (o.growth ?? 0) + g;
+      if (o.growth >= 1) {
+        removeObject(s, o.id);
+        makeObj(s, "tree", o.x, o.y, { hp: 30, maxHp: 30 });
+        addLog(s, "Un arbre planté a pris racine.", "good");
+      }
+    }
     if (o.kind === "bush" && !o.hasBerries) {
       o.timer = (o.timer ?? 0) + simMin;
       if (o.timer > 4320) { o.hasBerries = true; o.timer = 0; }
@@ -1348,6 +1436,9 @@ export function update(s: GameState, dtReal: number, speedIdx: number, paused: b
   // richesse
   s.wealth = Math.floor(
     s.resources.wood * 1 + s.resources.food * 2 + s.resources.rock * 1.5 + s.resources.steel * 5 +
+    ORE_ORDER.reduce((a, r) => a + s.resources[r] * 8, 0) +
+    STONE_ORDER.reduce((a, r) => a + s.resources[r] * 3, 0) +
+    TOOL_ORDER.reduce((a, t) => a + s.tools[t] * 40, 0) +
     s.pawns.filter((p) => p.team === "colony").length * 40 + s.objects.size * 2 + s.research.done.length * 60
   );
 }
@@ -1360,6 +1451,24 @@ export function toggleSound(): boolean {
 
 export function techUnlocked(s: GameState, tech: string): boolean {
   return tech === "innate" || s.research.done.includes(tech as TechId);
+}
+
+/** Forge un outil (nécessite une forge construite). Retourne "ok" ou un message d'erreur. */
+export function craftTool(s: GameState, tool: ToolKind): "ok" | string {
+  const def = TOOLS[tool];
+  if (!def) return "Outil inconnu";
+  if (!s.fx.forge) return "Construisez d'abord une forge";
+  if (s.resources.wood < def.wood) return "Bois insuffisant";
+  if (s.resources[def.stone] < 10) return `${RES_INFO[def.stone].label} insuffisant (10)`;
+  if (s.resources[def.ore] < 8) return `${RES_INFO[def.ore].label} insuffisant (8)`;
+  s.resources.wood -= def.wood;
+  s.resources[def.stone] -= 10;
+  s.resources[def.ore] -= 8;
+  s.tools[tool] = (s.tools[tool] ?? 0) + 1;
+  addLog(s, `Outil forgé : ${def.label} (${def.desc}).`, "good");
+  sfx.play("build");
+  s.flash = 0.2;
+  return "ok";
 }
 
 export function buildAt(s: GameState, defId: string, x: number, y: number): "ok" | string {
@@ -1391,7 +1500,7 @@ export function demolish(s: GameState, x: number, y: number): boolean {
   if (id === undefined) return false;
   const o = s.objects.get(id);
   if (!o) return false;
-  if (o.kind === "tree" || o.kind === "rock" || o.kind === "steel" || o.kind === "bush" || o.kind === "flower" || o.kind === "item" || o.kind === "corpse") return false;
+  if (o.kind === "tree" || o.kind === "rock" || o.kind === "steel" || o.kind === "vein" || o.kind === "bush" || o.kind === "flower" || o.kind === "item" || o.kind === "corpse") return false;
   const def = BUILD_DEFS[o.kind];
   if (def) {
     for (const [r, n] of Object.entries(def.cost)) s.resources[r as Res] += Math.floor((n ?? 0) / 2);
@@ -1417,8 +1526,14 @@ export function cancelAt(s: GameState, x: number, y: number): boolean {
 export function baseLabel(s: GameState, o: GObj): string {
   switch (o.kind) {
     case "tree": return "Arbre";
-    case "rock": return "Roche";
+    case "rock": return o.stone ? `Roche de ${RES_INFO[o.stone].label.toLowerCase()}` : "Roche";
     case "steel": return "Ferraille";
+    case "vein": return o.vein ? `Filon de ${RES_INFO[o.vein].label.toLowerCase()}` : "Filon";
+    case "mine": return "Mine";
+    case "sapling": {
+      const g = o.growth ?? 0;
+      return g < 0.34 ? "Jeune pousse" : g < 0.7 ? "Arbuste" : "Jeune arbre";
+    }
     case "bush": return o.hasBerries ? "Buisson (baies)" : "Buisson (vide)";
     case "flower": return o.hasBerries ? "Fleurs médicinales" : "Fleurs (repaussent)";
     case "item": return `${o.amount} ${RES_INFO[(o.res ?? "wood") as Res].label.toLowerCase()}`;

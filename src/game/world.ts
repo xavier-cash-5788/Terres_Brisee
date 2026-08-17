@@ -73,12 +73,20 @@ export function genTerrain(seed: number): { terrain: Uint8Array; noise: Float32A
 export const terrainWalkable = (t: number) => t === T.GRASS || t === T.DIRT || t === T.SAND;
 
 const BLOCKING: Record<string, number> = {
-  tree: 1, rock: 1, steel: 1,
+  tree: 1, rock: 1, steel: 1, mine: 1, vein: 1,
   wall: 1, stoneWall: 1, steelWall: 1,
   campfire: 1, kitchen: 1, turret: 1, greenhouse: 1,
   well: 1, workbench: 1, forge: 1, school: 1, windmill: 1, monument: 1, lighthouse: 1,
   door: 2, steelDoor: 2,
 };
+
+/** 5 régions : 4 quadrants + un anneau central. Détermine roche & minerai locaux. */
+export function regionOf(x: number, y: number): number {
+  const cx = MAP_W / 2, cy = MAP_H / 2;
+  if (Math.abs(x - cx) < MAP_W * 0.18 && Math.abs(y - cy) < MAP_H * 0.18) return 4; // centre
+  if (x < cx) return y < cy ? 0 : 2; // NO / SO
+  return y < cy ? 1 : 3; // NE / SE
+}
 
 export function blockValue(o: GObj): number {
   if (o.bp) return 0; // un chantier reste franchissable

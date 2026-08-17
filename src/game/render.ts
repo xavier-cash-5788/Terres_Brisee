@@ -1,5 +1,5 @@
-import { BUILD_DEFS, MAP_H, MAP_W, T, TILE } from "./types";
-import type { GameState, GObj, ObjKind, Pawn } from "./types";
+import { BUILD_DEFS, MAP_H, MAP_W, RES_INFO, T, TILE } from "./types";
+import type { GameState, GObj, ObjKind, Pawn, Res } from "./types";
 import { idx } from "./world";
 
 export interface View { camX: number; camY: number; zoom: number; w: number; h: number; time: number }
@@ -55,7 +55,7 @@ function ensureTerrain(s: GameState) {
 /* ---------------- couche objets statiques ---------------- */
 const ANIM_KINDS = new Set<ObjKind>([
   "tree", "campfire", "torch", "lamp", "turret", "windmill", "plot", "greenhouse",
-  "lighthouse", "forge", "bush", "kitchen", "flower",
+  "lighthouse", "forge", "bush", "kitchen", "flower", "mine", "vein", "sapling",
 ]);
 
 const OBJ_COLOR: Partial<Record<ObjKind, string>> = {
@@ -115,7 +115,53 @@ function drawAnimatedObj(ctx: CanvasRenderingContext2D, o: GObj, time: number) {
       ctx.beginPath(); ctx.arc(x + 0.64 + sway, y + 0.4, 0.2, 0, 7); ctx.fill();
       break;
     }
-    case "rock": break;
+    case "rock": {
+      // teinte selon le type de roche
+      if (o.stone) {
+        const c = RES_INFO[o.stone].color;
+        ctx.fillStyle = "rgba(0,0,0,0.15)";
+        ctx.beginPath(); ctx.ellipse(x + 0.5, y + 0.75, 0.3, 0.1, 0, 0, 7); ctx.fill();
+        ctx.fillStyle = c;
+        ctx.beginPath(); ctx.moveTo(x + 0.2, y + 0.72); ctx.lineTo(x + 0.35, y + 0.4); ctx.lineTo(x + 0.6, y + 0.36); ctx.lineTo(x + 0.8, y + 0.68); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,0.2)";
+        ctx.beginPath(); ctx.moveTo(x + 0.35, y + 0.4); ctx.lineTo(x + 0.6, y + 0.36); ctx.lineTo(x + 0.52, y + 0.5); ctx.closePath(); ctx.fill();
+      }
+      break;
+    }
+    case "vein": {
+      const c = o.vein ? RES_INFO[o.vein].color : "#aab8c8";
+      ctx.fillStyle = "#5a5f66";
+      ctx.beginPath(); ctx.moveTo(x + 0.18, y + 0.75); ctx.lineTo(x + 0.32, y + 0.42); ctx.lineTo(x + 0.62, y + 0.38); ctx.lineTo(x + 0.82, y + 0.7); ctx.closePath(); ctx.fill();
+      const gl = 0.6 + Math.sin(time * 2.4 + o.id) * 0.25;
+      ctx.fillStyle = c;
+      ctx.globalAlpha = gl;
+      ctx.fillRect(x + 0.38, y + 0.45, 0.1, 0.16);
+      ctx.fillRect(x + 0.52, y + 0.5, 0.08, 0.12);
+      ctx.fillRect(x + 0.3, y + 0.58, 0.07, 0.1);
+      ctx.globalAlpha = 1;
+      break;
+    }
+    case "mine": {
+      ctx.fillStyle = "#4a3b28";
+      ctx.fillRect(x + 0.08, y + 0.2, 0.84, 0.66);
+      ctx.fillStyle = "#1c1712";
+      ctx.beginPath(); ctx.moveTo(x + 0.2, y + 0.86); ctx.lineTo(x + 0.5, y + 0.34); ctx.lineTo(x + 0.8, y + 0.86); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = "#6b543a";
+      ctx.fillRect(x + 0.08, y + 0.2, 0.84, 0.1);
+      ctx.fillRect(x + 0.16, y + 0.3, 0.07, 0.56);
+      ctx.fillRect(x + 0.77, y + 0.3, 0.07, 0.56);
+      break;
+    }
+    case "sapling": {
+      const g = o.growth ?? 0;
+      ctx.fillStyle = "#6b4a2c";
+      const h = 0.12 + g * 0.4;
+      ctx.fillRect(x + 0.47, y + 0.8 - h, 0.06, h);
+      ctx.fillStyle = "#5f8f45";
+      const r = 0.08 + g * 0.2;
+      ctx.beginPath(); ctx.arc(x + 0.5, y + 0.78 - h, r, 0, 7); ctx.fill();
+      break;
+    }
     case "bush": {
       ctx.fillStyle = o.hasBerries ? "#54803f" : "#5d6b45";
       ctx.beginPath(); ctx.arc(x + 0.5, y + 0.62, 0.26, 0, 7); ctx.fill();
@@ -478,8 +524,8 @@ function drawStaticObj(ctx: CanvasRenderingContext2D, o: GObj) {
       break;
     }
     case "item": {
-      const r = o.res;
-      ctx.fillStyle = r === "wood" ? "#b98542" : r === "food" ? "#d98f4e" : r === "rock" ? "#9aa0a8" : "#aebfd0";
+      const r = o.res as Res | undefined;
+      ctx.fillStyle = r ? RES_INFO[r].color : "#d9c08a";
       ctx.fillRect(x + 0.3, y + 0.42, 0.4, 0.3);
       ctx.fillStyle = "rgba(255,255,255,0.25)";
       ctx.fillRect(x + 0.3, y + 0.42, 0.4, 0.08);
@@ -554,7 +600,7 @@ function drawPawn(ctx: CanvasRenderingContext2D, p: Pawn, time: number, selected
   // cargaison
   if (p.carry && p.carry.res) {
     const r = p.carry.res;
-    ctx.fillStyle = r === "wood" ? "#b98542" : r === "food" ? "#d98f4e" : r === "rock" ? "#9aa0a8" : "#aebfd0";
+    ctx.fillStyle = r === "flower" ? "#c98fc9" : RES_INFO[r].color;
     ctx.fillRect(x + 0.36, cy - 0.52 * sc, 0.28, 0.2);
   } else if (p.carrying?.kind === "corpse") {
     ctx.fillStyle = "#8a8578";
