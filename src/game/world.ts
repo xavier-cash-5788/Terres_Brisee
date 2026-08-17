@@ -102,20 +102,20 @@ export function rebuildBlock(state: GameState) {
   for (const o of state.objects.values()) setBlockAt(state, o.x, o.y, blockValue(o));
 }
 
-export function tileBlocked(state: GameState, x: number, y: number, team: "colony" | "raider"): boolean {
+export function tileBlocked(state: GameState, x: number, y: number, team: "colony" | "animal"): boolean {
   if (!inMap(x, y)) return true;
   const t = state.terrain[idx(x, y)];
   if (t === T.WATER || t === T.ROCK) return true;
   const b = state.block[idx(x, y)];
   if (b === 1) return true;
-  if (b === 2 && team === "raider") return true;
+  if (b === 2 && team === "animal") return true;
   return false;
 }
 
 const DIRS = [ [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1] ];
 
 /** Case libre adjacente (8 directions) pour atteindre un objet en (tx,ty). */
-export function adjacentFree(state: GameState, tx: number, ty: number, team: "colony" | "raider"): { x: number; y: number } | null {
+export function adjacentFree(state: GameState, tx: number, ty: number, team: "colony" | "animal"): { x: number; y: number } | null {
   for (const [dx, dy] of DIRS) {
     const x = tx + dx, y = ty + dy;
     if (!tileBlocked(state, x, y, team)) return { x, y };
@@ -132,7 +132,7 @@ const SEEN = new Int32Array(TOTAL); // -1 => non visité pour le stamp courant
 
 /** BFS 4-directions. Retourne le chemin (départ exclu) ou null. */
 export function findPath(
-  state: GameState, sx: number, sy: number, tx: number, ty: number, team: "colony" | "raider"
+  state: GameState, sx: number, sy: number, tx: number, ty: number, team: "colony" | "animal"
 ): { x: number; y: number }[] | null {
   if (!inMap(tx, ty) || !inMap(sx, sy)) return null;
   if (sx === tx && sy === ty) return [];
@@ -171,7 +171,7 @@ export function findPath(
   return path;
 }
 
-export function nearestFreeNear(state: GameState, x: number, y: number, team: "colony" | "raider", radius = 3): { x: number; y: number } | null {
+export function nearestFreeNear(state: GameState, x: number, y: number, team: "colony" | "animal", radius = 3): { x: number; y: number } | null {
   for (let r = 0; r <= radius; r++) {
     for (let dy = -r; dy <= r; dy++) {
       for (let dx = -r; dx <= r; dx++) {

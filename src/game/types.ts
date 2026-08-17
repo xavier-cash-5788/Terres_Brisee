@@ -107,7 +107,22 @@ export const WORK_INFO: Record<WorkKey, { label: string; color: string }> = {
   grow: { label: "Agriculture", color: "#a3c162" },
   forage: { label: "Cueillette", color: "#c4a24e" },
   care: { label: "Soins", color: "#d97b6c" },
-  fight: { label: "Combat", color: "#d95d4a" },
+  fight: { label: "Chasse", color: "#d95d4a" },
+};
+
+/* ===================== FAUNE ===================== */
+export type AnimalSpecies = "lievre" | "cerf" | "sanglier" | "loup" | "ours";
+export const ANIMAL_ORDER: AnimalSpecies[] = ["lievre", "cerf", "sanglier", "loup", "ours"];
+export interface AnimalDef {
+  id: AnimalSpecies; label: string; hp: number; meat: number;
+  speed: number; size: number; body: string; belly: string; weight: number;
+}
+export const ANIMAL_DEFS: Record<AnimalSpecies, AnimalDef> = {
+  lievre: { id: "lievre", label: "Lièvre", hp: 10, meat: 6, speed: 4.6, size: 0.5, body: "#c9b8a0", belly: "#e8dcc8", weight: 30 },
+  cerf: { id: "cerf", label: "Cerf", hp: 45, meat: 30, speed: 3.6, size: 0.85, body: "#a5713f", belly: "#d9b98a", weight: 30 },
+  sanglier: { id: "sanglier", label: "Sanglier", hp: 60, meat: 35, speed: 3.2, size: 0.8, body: "#5f4a3a", belly: "#8a6f55", weight: 20 },
+  loup: { id: "loup", label: "Loup", hp: 35, meat: 14, speed: 4.2, size: 0.75, body: "#7d838c", belly: "#b8bec6", weight: 12 },
+  ours: { id: "ours", label: "Ours", hp: 110, meat: 60, speed: 2.8, size: 1.05, body: "#6b4a30", belly: "#8a6a4a", weight: 8 },
 };
 
 /* ===================== ADN / TRAITS ===================== */
@@ -160,7 +175,8 @@ export type Job =
 export interface Pawn {
   id: number; name: string; sex: "M" | "F";
   x: number; y: number; fx: number; fy: number; px: number; py: number;
-  team: "colony" | "raider";
+  team: "colony" | "animal";
+  species?: AnimalSpecies;
   hp: number; maxHp: number;
   needs: { energy: number; food: number; recreation: number };
   mood: number;
@@ -246,43 +262,39 @@ export const TECHS: TechDef[] = [
   { id: "or", name: "Âge d'or", cost: 200, req: "erudition", desc: "La colonie entre dans la légende des Terres Brisées.", unlocks: ["windmill", "monument", "lighthouse"] },
 ];
 
-/* ===================== HISTOIRES ===================== */
+/* ===================== HISTOIRES (aucun ennemi — la faune et les saisons écrivent le récit) ===================== */
 export interface Storyteller {
   name: string; title: string; img: string; desc: string; accent: string;
-  raidStart: number; raidEvery: [number, number]; raidSize: (d: number) => number;
+  /** Densité de faune sur la carte (chasse). */
+  animalMult: number;
+  /** Rythme d'arrivée des vagabonds. */
   wanderEvery: [number, number];
 }
 export const STORYTELLERS: Storyteller[] = [
   {
     name: "Cassandre", title: "La Chroniqueuse",
     img: "https://image.qwenlm.ai/generated-images/b21df901-2eae-4e24-86ef-4ee3d679b80b/_result.png",
-    desc: "Elle tisse une histoire à tension croissante : les raids gagnent en ampleur à mesure que votre colonie prospère.",
-    accent: "#e09f3e", raidStart: 3, raidEvery: [4, 6],
-    raidSize: (d) => Math.min(2 + Math.floor(d / 6) + Math.floor(Math.random() * 2), 10),
-    wanderEvery: [5, 8],
+    desc: "Elle conte une colonie prospère : la faune abonde et les vagabonds se font désirer. La chasse est riche.",
+    accent: "#e09f3e", animalMult: 1.3, wanderEvery: [5, 8],
   },
   {
     name: "Randal", title: "Le Chaos",
     img: "https://image.qwenlm.ai/generated-images/42b6ed24-1314-481c-96ef-ba5acf2d35be/_result.png",
-    desc: "Imprévisible. Des accalmies trompeuses, puis des tempêtes d'acier tombées de nulle part.",
-    accent: "#cf4f3f", raidStart: 2.2, raidEvery: [3, 8],
-    raidSize: (d) => Math.min(1 + Math.floor(d / 7) + Math.floor(Math.random() * 4), 12),
-    wanderEvery: [6, 10],
+    desc: "Imprévisible. Des saisons capricieuses, une faune tantôt rare tantôt envahissante. Pour les amateurs de sensations.",
+    accent: "#cf4f3f", animalMult: 1, wanderEvery: [6, 10],
   },
   {
     name: "Phébie", title: "La Paisible",
     img: "https://image.qwenlm.ai/generated-images/678adea7-d3c6-4b4c-a588-a9e8a3c82646/_result.png",
-    desc: "Des récits doux : raids rares et modestes, davantage de vagabonds qui frappent à votre porte.",
-    accent: "#9ab465", raidStart: 4.5, raidEvery: [6, 10],
-    raidSize: (d) => Math.min(1 + Math.floor(d / 9), 5),
-    wanderEvery: [3, 5],
+    desc: "Des récits doux : une nature clémente, peu de bêtes sauvages, davantage de vagabonds qui frappent à votre porte.",
+    accent: "#9ab465", animalMult: 0.7, wanderEvery: [3, 5],
   },
 ];
 
 export const DIFFICULTIES = [
-  { label: "Douce", mult: 0.7, desc: "Des voisins presque aimables" },
+  { label: "Douce", mult: 0.7, desc: "Des besoins lents, la terre est généreuse" },
   { label: "Âpre", mult: 1, desc: "L'expérience prévue" },
-  { label: "Brutale", mult: 1.4, desc: "La terre ne pardonne rien" },
+  { label: "Brutale", mult: 1.4, desc: "La faim et la fatigue frappent vite" },
 ];
 
 export const COLONIST_NAMES = [
@@ -316,7 +328,11 @@ export interface GameState {
   fx: FxState;
   particles: { x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; size: number }[];
   shake: number; flash: number;
-  nextRaidDay: number; nextWanderDay: number; coupleT: number; researchT: number;
+  nextWanderDay: number; coupleT: number; researchT: number;
+  /** Chrono (min simulées) de réapparition de la faune. */
+  animalT: number;
+  /** Chrono (min simulées) d'alerte famine. */
+  warnT: number;
   logs: { t: string; day: number; msg: string; kind: "good" | "bad" | "info" }[];
   kills: number; wealth: number;
   spawn: { x: number; y: number };

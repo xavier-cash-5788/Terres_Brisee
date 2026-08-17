@@ -1,4 +1,4 @@
-import { BUILD_DEFS, MAP_H, MAP_W, RES_INFO, T, TILE } from "./types";
+import { ANIMAL_DEFS, BUILD_DEFS, MAP_H, MAP_W, RES_INFO, T, TILE } from "./types";
 import type { GameState, GObj, ObjKind, Pawn, Res } from "./types";
 import { idx } from "./world";
 
@@ -546,10 +546,10 @@ function drawStaticObj(ctx: CanvasRenderingContext2D, o: GObj) {
 
 /* ---------------- pions ---------------- */
 function drawPawn(ctx: CanvasRenderingContext2D, p: Pawn, time: number, selected: boolean) {
+  if (p.team === "animal" && p.species) { drawAnimal(ctx, p, time, selected); return; }
   const x = p.fx, y = p.fy;
   const child = p.age < 16;
   const sc = child ? 0.55 + 0.45 * Math.min(1, p.age / 16) : 1;
-  const raider = p.team === "raider";
   const bob = p.path ? Math.sin(p.walk * 9) * 0.04 * sc : 0;
   const cy = y + 0.5 + bob;
 
@@ -557,11 +557,11 @@ function drawPawn(ctx: CanvasRenderingContext2D, p: Pawn, time: number, selected
   ctx.beginPath(); ctx.ellipse(x + 0.5, y + 0.86, 0.24 * sc, 0.09 * sc, 0, 0, 7); ctx.fill();
 
   const skin = SKINS[p.seed % SKINS.length];
-  const shirt = raider ? "#7a2e24" : SHIRTS[Math.floor(p.seed / 7) % SHIRTS.length];
+  const shirt = SHIRTS[Math.floor(p.seed / 7) % SHIRTS.length];
   const hair = HAIRS[Math.floor(p.seed / 13) % HAIRS.length];
 
   // jambes
-  ctx.fillStyle = raider ? "#3a2a24" : "#4a4038";
+  ctx.fillStyle = "#4a4038";
   const step = p.path ? Math.sin(p.walk * 9) * 0.08 : 0;
   ctx.fillRect(x + 0.36 * sc + (1 - sc) * 0.5, cy + 0.16 * sc, 0.1 * sc, 0.18 * sc + step * sc);
   ctx.fillRect(x + (0.54 + (1 - sc) * 0.5) * sc + (1 - sc) * 0.24, cy + 0.16 * sc, 0.1 * sc, 0.18 * sc - step * sc);
@@ -586,17 +586,6 @@ function drawPawn(ctx: CanvasRenderingContext2D, p: Pawn, time: number, selected
     ctx.fillRect(x + 0.5 + 0.1 * sc, cy - 0.36 * sc, 0.06 * sc, 0.22 * sc);
   }
 
-  // arme des raiders
-  if (raider) {
-    ctx.strokeStyle = "#c8ccd2";
-    ctx.lineWidth = 0.06;
-    ctx.beginPath();
-    ctx.moveTo(x + 0.72, cy - 0.1 * sc);
-    ctx.lineTo(x + 0.86, cy - 0.34 * sc);
-    ctx.stroke();
-    ctx.lineWidth = 1;
-  }
-
   // cargaison
   if (p.carry && p.carry.res) {
     const r = p.carry.res;
@@ -608,11 +597,11 @@ function drawPawn(ctx: CanvasRenderingContext2D, p: Pawn, time: number, selected
   }
 
   // barre de vie
-  if (p.hp < p.maxHp || raider) {
+  if (p.hp < p.maxHp) {
     const w = 0.7 * sc;
     ctx.fillStyle = "rgba(0,0,0,0.5)";
     ctx.fillRect(x + 0.5 - w / 2, cy - 0.62 * sc, w, 0.08);
-    ctx.fillStyle = raider ? "#d95d4a" : p.hp / p.maxHp > 0.5 ? "#8fb565" : "#e0b23e";
+    ctx.fillStyle = p.hp / p.maxHp > 0.5 ? "#8fb565" : "#e0b23e";
     ctx.fillRect(x + 0.5 - w / 2, cy - 0.62 * sc, w * Math.max(0, p.hp / p.maxHp), 0.08);
   }
 

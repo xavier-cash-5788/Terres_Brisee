@@ -1,11 +1,11 @@
 import {
-  ADULT_AGE, BUILD_DEFS, CHILD_AGE_MULT, COLONIST_NAMES, COLONY_NAMES, DIFFICULTIES,
-  MAP_H, MAP_W, MINS_PER_SEC, ORE_OF_REGION, ORE_ORDER, POP_CAP, PREGNANCY_DAYS, RAIDER_NAMES, RES_INFO,
+  ADULT_AGE, ANIMAL_DEFS, ANIMAL_ORDER, BUILD_DEFS, CHILD_AGE_MULT, COLONIST_NAMES, COLONY_NAMES, DIFFICULTIES,
+  MAP_H, MAP_W, MINS_PER_SEC, ORE_OF_REGION, ORE_ORDER, POP_CAP, PREGNANCY_DAYS, RES_INFO,
   RES_ORDER, SEASON_DAYS, SKILL_ORDER, STONE_OF_REGION, STONE_ORDER, STORYTELLERS, TECHS, TOOLS, TOOL_ORDER,
   TRAITS, TRAIT_IDS, YEAR_DAYS,
 } from "./types";
 import type {
-  FxState, GameState, GObj, ObjKind, OreKind, Pawn, Res, SkillKey, StoneKind,
+  AnimalSpecies, FxState, GameState, GObj, ObjKind, Pawn, Res, SkillKey,
   TechId, Temperament, ToolKind, TraitDef, WorkKey,
 } from "./types";
 import {
@@ -128,12 +128,11 @@ function inheritSkills(rng: () => number, parents: Pawn[]): Pawn["skills"] {
 }
 
 function makePawn(s: GameState, opts: {
-  name?: string; team: "colony" | "raider"; x: number; y: number;
-  raider?: boolean; child?: boolean; age?: number; sex?: "M" | "F";
+  name?: string; team: "colony"; x: number; y: number;
+  child?: boolean; age?: number; sex?: "M" | "F";
   parents?: Pawn[];
 }): Pawn {
   const rng = s.rng;
-  const raider = !!opts.raider;
   const child = !!opts.child;
   const sex = opts.sex ?? (rng() < 0.5 ? "M" : "F");
   const age = opts.age ?? (child ? 0 : 20 + Math.floor(rng() * 26));
@@ -153,30 +152,24 @@ function makePawn(s: GameState, opts: {
   }
 
   const temperaments: Temperament[] = ["calme", "fougueux", "mélancolique", "enjoué"];
-  const maxHp = (raider ? 55 + Math.floor(rng() * 25) : 70 + Math.floor(rng() * 30)) + Math.round(tModNum(traits, "hp"));
+  const maxHp = 70 + Math.floor(rng() * 30) + Math.round(tModNum(traits, "hp"));
   const works: Record<WorkKey, boolean> = {
     haul: true, chop: true, mine: true, build: true, grow: true, forage: true, care: true, fight: true,
   };
-  if (child || raider) {
+  if (child) {
     works.haul = false; works.chop = false; works.mine = false; works.build = false;
-    works.grow = false; works.forage = false; works.care = false;
-    if (child) works.fight = false;
+    works.grow = false; works.forage = false; works.care = false; works.fight = false;
   }
-  if (raider && TRAITS[traits[0] ?? ""]?.mods.dmg === undefined && rng() < 0.3) traits = [...new Set([...traits, "bagarreur"])];
 
   const p: Pawn = {
     id: s.nextId++,
-    name: opts.name ?? (raider
-      ? RAIDER_NAMES[Math.floor(rng() * RAIDER_NAMES.length)] + "-" + (1 + Math.floor(rng() * 99))
-      : COLONIST_NAMES[Math.floor(rng() * COLONIST_NAMES.length)]),
+    name: opts.name ?? COLONIST_NAMES[Math.floor(rng() * COLONIST_NAMES.length)],
     sex, x: opts.x, y: opts.y, fx: opts.x, fy: opts.y, px: opts.x, py: opts.y,
-    team: opts.team ?? "colony", hp: maxHp, maxHp,
-    needs: raider
-      ? { energy: 1, food: 1, recreation: 1 }
-      : { energy: child ? 1 : 0.65 + rng() * 0.3, food: child ? 0.9 : 0.6 + rng() * 0.3, recreation: 0.7 + rng() * 0.3 },
+    team: "colony", hp: maxHp, maxHp,
+    needs: { energy: child ? 1 : 0.65 + rng() * 0.3, food: child ? 0.9 : 0.6 + rng() * 0.3, recreation: 0.7 + rng() * 0.3 },
     mood: 60,
     personality: {
-      baseMood: raider ? 40 : Math.round(48 + rng() * 26),
+      baseMood: Math.round(48 + rng() * 26),
       temperament: temperaments[Math.floor(rng() * temperaments.length)],
     },
     traits, memories: [],
@@ -188,10 +181,39 @@ function makePawn(s: GameState, opts: {
     job: null, path: null, pi: 0,
     carrying: undefined, carry: null,
     workT: 0, atkCd: 0, repT: rng() * 0.4, repick: 0,
-    stateLabel: raider ? "Envahisseur" : "Arrive au camp",
+    stateLabel: "Arrive au camp",
     seed: Math.floor(rng() * 100000), walk: 0,
   };
   p.mood = computeMood(s, p);
+  return p;
+}
+
+/** Crée un animal sauvage (faune, aucune hostilité). */
+export function makeAnimal(s: GameState, species: AnimalSpecies, x: number, y: number): Pawn {
+  const rng = s.rng;
+  const def = ANIMAL_DEFS[species];
+  const p: Pawn = {
+    id: s.nextId++,
+    name: def.label,
+    sex: rng() < 0.5 ? "M" : "F",
+    x, y, fx: x, fy: y, px: x, py: y,
+    team: "animal", species,
+    hp: def.hp, maxHp: def.hp,
+    needs: { energy: 1, food: 1, recreation: 1 },
+    mood: 50,
+    personality: { baseMood: 50, temperament: "calme" },
+    traits: [], memories: [],
+    age: 2 + Math.floor(rng() * 6), birthday: 0,
+    partnerId: null, pregnant: null, parentIds: [],
+    skills: makeSkills(rng, false),
+    inherited: false,
+    works: { haul: false, chop: false, mine: false, build: false, grow: false, forage: false, care: false, fight: false },
+    job: null, path: null, pi: 0,
+    carrying: undefined, carry: null,
+    workT: 0, atkCd: 0, repT: rng() * 0.4, repick: 0,
+    stateLabel: "Vit sa vie",
+    seed: Math.floor(rng() * 100000), walk: 0,
+  };
   return p;
 }
 function tModNum(traits: string[], key: keyof TraitDef["mods"]): number {
@@ -250,7 +272,7 @@ export function createGame(storytellerIdx: number, diffIdx: number, colonyName: 
   const { terrain, noise, spawn } = genTerrain(seed);
   const resources = {} as Record<Res, number>;
   for (const r of RES_ORDER) resources[r] = 0;
-  resources.wood = 60; resources.food = 26; resources.rock = 30; resources.steel = 6; resources.sapling = 3;
+  resources.wood = 300; resources.food = 120; resources.rock = 150; resources.steel = 30; resources.sapling = 10;
   const tools = {} as Record<ToolKind, number>;
   for (const t of TOOL_ORDER) tools[t] = 0;
   const s: GameState = {
@@ -264,7 +286,7 @@ export function createGame(storytellerIdx: number, diffIdx: number, colonyName: 
     research: { points: 0, current: null, done: [] },
     fx: { agri: 0, cons: 0, mine: 0, allWork: 0, mood: 0, wander: 1, heal: 1, research: 1, cook: 1, school: false, forge: false },
     particles: [], shake: 0, flash: 0,
-    nextRaidDay: 0, nextWanderDay: 0, coupleT: 60, researchT: 0,
+    nextWanderDay: 0, coupleT: 60, researchT: 0, animalT: 0, warnT: 0,
     logs: [], kills: 0, wealth: 0, spawn, gameOver: null,
   };
 
@@ -325,8 +347,10 @@ export function createGame(storytellerIdx: number, diffIdx: number, colonyName: 
     for (let x = spawn.x - 3; x <= spawn.x - 1; x++) s.stockpile.add(`${x},${y}`);
 
   const st = STORYTELLERS[storytellerIdx];
-  s.nextRaidDay = st.raidStart + rng() * 1.5;
   s.nextWanderDay = st.wanderEvery[0] + rng() * (st.wanderEvery[1] - st.wanderEvery[0]);
+
+  // faune initiale
+  seedAnimals(s, 26);
 
   addLog(s, `La colonie « ${s.colonyName} » est fondée.`, "good");
   addLog(s, `${st.name} ${st.title.toLowerCase()} veillera sur votre histoire.`, "info");
@@ -379,11 +403,11 @@ function nearestOf(s: GameState, p: Pawn, pred: (o: GObj) => boolean, maxDist = 
 }
 
 function findJob(s: GameState, p: Pawn) {
-  if (p.team === "raider" || p.dead) return;
+  if (p.team !== "colony" || p.dead) return;
   const child = p.age < ADULT_AGE;
 
-  // — faim : manger direct (baies) ou prendre un repas —
-  if (p.needs.food < 0.45) {
+  // — faim : manger direct (baies) ou prendre un repas (au feu si possible, sinon au stock) —
+  if (p.needs.food < 0.5) {
     if (!child && p.works.forage && p.needs.food < 0.35) {
       const bush = nearestOf(s, p, (o) => o.kind === "bush" && !o.bp && !!o.hasBerries && !s.reserved.has(o.id), 9);
       if (bush && goto(s, p, bush.x, bush.y)) {
@@ -392,7 +416,9 @@ function findJob(s: GameState, p: Pawn) {
     }
     if (s.resources.food >= 1) {
       const fire = nearestOf(s, p, (o) => (o.kind === "campfire" || o.kind === "kitchen") && !o.bp);
-      if (fire && goto(s, p, fire.x, fire.y)) { p.job = { type: "eat" }; p.stateLabel = "Prend un repas"; return; }
+      if (fire && goto(s, p, fire.x, fire.y)) { p.job = { type: "eat" }; p.stateLabel = "Prend un repas chaud"; return; }
+      // pas de feu : manger directement depuis le stock (ne meurt jamais de faim si des repas existent)
+      p.job = { type: "eat" }; p.path = null; p.stateLabel = "Mange un repas"; return;
     }
   }
 
@@ -408,16 +434,16 @@ function findJob(s: GameState, p: Pawn) {
     return;
   }
 
-  // — combat —
+  // — chasse —
   if (p.works.fight) {
     let target: Pawn | null = null, td = 1e9;
     for (const q of s.pawns) {
-      if (q.team !== "raider" || q.dead) continue;
+      if (q.team !== "animal" || q.dead) continue;
       const d = dist(q.x, q.y, p.x, p.y);
       if (d < td) { td = d; target = q; }
     }
-    if (target && td < 40 && goto(s, p, target.x, target.y)) {
-      p.job = { type: "fight", targetId: target.id }; p.stateLabel = "Combat"; return;
+    if (target && td < 50 && goto(s, p, target.x, target.y)) {
+      p.job = { type: "fight", targetId: target.id }; p.stateLabel = "Chasse"; return;
     }
   }
 
@@ -760,21 +786,22 @@ function updateColonist(s: GameState, p: Pawn, dtSim: number, simMin: number) {
   const isNight = s.hour >= 21 || s.hour < 6;
   const child = p.age < ADULT_AGE;
 
-  // besoins
-  let energyDrain = 0.0011;
+  // besoins — drain ralenti pour une survie plus clémente (surtout inactif)
+  let energyDrain = 0.0005;
   if (isNight && hasTrait(p, "noctambule")) energyDrain *= 0.5;
   if (child) energyDrain *= 1.15;
   p.needs.energy = clamp(p.needs.energy - energyDrain * simMin, 0, 1);
-  p.needs.food = clamp(p.needs.food - (child ? 0.0008 : 0.0006) * simMin, 0, 1);
-  p.needs.recreation = clamp(p.needs.recreation - (child ? 0.0013 : 0.0009) * simMin, 0, 1);
+  p.needs.food = clamp(p.needs.food - (child ? 0.0004 : 0.0003) * simMin, 0, 1);
+  p.needs.recreation = clamp(p.needs.recreation - (child ? 0.0006 : 0.0004) * simMin, 0, 1);
 
   // guérison
   p.hp = clamp(p.hp + 0.0022 * s.fx.heal * simMin, 0, p.maxHp);
   if (p.hp <= 0) { killPawn(s, p, "blessures"); return; }
 
   // faim extrême
+  // famine : lente et tolérante — un colon inactif ne meurt pas si vite
   if (p.needs.food <= 0.001) {
-    p.hp -= 0.05 * simMin;
+    p.hp -= 0.012 * simMin;
     if (p.hp <= 0) { killPawn(s, p, "famine"); return; }
   }
 
@@ -786,10 +813,10 @@ function updateColonist(s: GameState, p: Pawn, dtSim: number, simMin: number) {
   p.atkCd -= dtSim;
   p.repick -= dtSim;
 
-  // interruption : combat (on finit d'abord de transporter sa cargaison)
+  // interruption : chasse (on finit d'abord de transporter sa cargaison)
   if (p.works.fight && !p.carry && !child && p.job?.type !== "fight" && p.job?.type !== "sleep") {
     let near = false;
-    for (const q of s.pawns) if (q.team === "raider" && !q.dead && dist(q.x, q.y, p.x, p.y) < 26) { near = true; break; }
+    for (const q of s.pawns) if (q.team === "animal" && !q.dead && dist(q.x, q.y, p.x, p.y) < 26) { near = true; break; }
     if (near) {
       if (p.job && (p.job.type === "work" || p.job.type === "haul")) s.reserved.delete(p.job.objId);
       p.job = null; p.path = null;
@@ -835,8 +862,9 @@ function updateColonist(s: GameState, p: Pawn, dtSim: number, simMin: number) {
     }
     case "sleep": {
       p.stateLabel = "Dort";
-      p.needs.energy = clamp(p.needs.energy + 0.0042 * simMin, 0, 1);
-      p.needs.recreation = clamp(p.needs.recreation + 0.0011 * simMin, 0, 1);
+      p.needs.energy = clamp(p.needs.energy + 0.009 * simMin, 0, 1);
+      p.needs.recreation = clamp(p.needs.recreation + 0.0025 * simMin, 0, 1);
+      p.hp = clamp(p.hp + 0.004 * simMin, 0, p.maxHp);
       if (job.bedId !== null) {
         const bed = s.objects.get(job.bedId);
         if (bed) {
@@ -936,9 +964,9 @@ function updateColonist(s: GameState, p: Pawn, dtSim: number, simMin: number) {
       const seat = job.seatId !== null ? s.objects.get(job.seatId) : null;
       if (job.seatId !== null && !seat) { s.reserved.delete(job.seatId); p.job = null; break; }
       p.stateLabel = seat?.kind === "recTable" ? "Joue aux dés" : child ? "Joue" : "Se détend";
-      const rate = seat?.kind === "recTable" ? 0.0038 : 0.0026;
+      const rate = seat?.kind === "recTable" ? 0.008 : 0.005;
       p.needs.recreation = clamp(p.needs.recreation + rate * simMin, 0, 1);
-      p.needs.energy = clamp(p.needs.energy + 0.0008 * simMin, 0, 1);
+      p.needs.energy = clamp(p.needs.energy + 0.0015 * simMin, 0, 1);
       if (p.needs.recreation > 0.92) {
         if (job.seatId !== null) s.reserved.delete(job.seatId);
         p.job = null; p.path = null;
@@ -946,7 +974,7 @@ function updateColonist(s: GameState, p: Pawn, dtSim: number, simMin: number) {
       break;
     }
     case "fight": {
-      const t = s.pawns.find((q) => q.id === job.targetId && q.team === "raider" && !q.dead);
+      const t = s.pawns.find((q) => q.id === job.targetId && q.team === "animal" && !q.dead);
       if (!t) { p.job = null; p.path = null; break; }
       const d = dist(p.x, p.y, t.x, t.y);
       if (d > 1.6) {
@@ -1003,21 +1031,25 @@ function killPawn(s: GameState, p: Pawn, cause: string) {
   for (const [oid, pid] of s.reserved) if (pid === p.id) s.reserved.delete(oid);
   for (const o of s.objects.values()) if (o.sleepers) o.sleepers = o.sleepers.filter((x) => x !== p.id);
 
-  // cadavre
-  makeObj(s, "corpse", p.x, p.y, {
-    hp: 1, maxHp: 1, corpseName: p.name, corpseTeam: p.team,
-    timer: p.team === "colony" ? 10 : 6,
-  });
+  // cadavre (colons uniquement — la faune ne laisse que de la viande)
+  if (p.team !== "animal") {
+    makeObj(s, "corpse", p.x, p.y, {
+      hp: 1, maxHp: 1, corpseName: p.name, corpseTeam: p.team,
+      timer: 10,
+    });
+  }
 
   particles(s, p.fx + 0.5, p.fy + 0.5, "#c23b2e", 14, 3);
   sfx.play("die");
 
-  if (p.team === "raider") {
+  // faune chassée : viande + trophée, pas de cadavre à enterrer
+  if (p.team === "animal" && p.species) {
+    const def = ANIMAL_DEFS[p.species];
     s.kills++;
-    if (rand() < 0.8) spawnItem(s, p.x, p.y, "steel", 1 + Math.floor(rand() * 2));
-    if (rand() < 0.35) spawnItem(s, p.x, p.y, "food", 1);
-    addLog(s, `${p.name} a été abattu.`, "good");
-    for (const q of s.pawns) if (q.team === "colony" && dist(q.x, q.y, p.x, p.y) < 16) addMemory(q, "A vu un pillard mordre la poussière", 5, 3);
+    spawnItem(s, p.x, p.y, "food", def.meat);
+    addLog(s, `Un ${def.label.toLowerCase()} a été chassé (+${def.meat} repas).`, "good");
+    for (const q of s.pawns) if (q.team === "colony" && dist(q.x, q.y, p.x, p.y) < 16) addMemory(q, `A vu chasser un ${def.label.toLowerCase()}`, 4, 2);
+    // l'objet cadavre créé plus haut ne sert pas pour la faune : on le retire
     return;
   }
 
@@ -1039,94 +1071,102 @@ function killPawn(s: GameState, p: Pawn, cause: string) {
   }
 }
 
-/* ============================ Assaillants ============================ */
-const RAID_SKIP: ObjKind[] = ["zone", "trap", "trapIED", "grave", "corpse", "floorWood", "stoneFloor", "plot", "item"];
-
-function updateRaider(s: GameState, p: Pawn, dtSim: number, simMin: number) {
-  p.needs.food = 1;
+/* ============================ Faune (aucune hostilité — broute, fuit, se laisse chasser) ============================ */
+function updateAnimal(s: GameState, p: Pawn, dtSim: number, simMin: number) {
+  if (!p.species) return;
+  const def = ANIMAL_DEFS[p.species];
   p.atkCd -= dtSim;
   p.repick -= dtSim;
-  p.hp = clamp(p.hp + 0.001 * simMin, 0, p.maxHp);
+  p.hp = clamp(p.hp + 0.0015 * simMin, 0, p.maxHp);
 
-  // pièges
-  const foot = s.tileObj.get(`${p.x},${p.y}`);
-  if (foot) {
-    const tr = s.objects.get(foot);
-    if (tr && (tr.kind === "trap" || tr.kind === "trapIED")) {
-      const dmg = tr.kind === "trapIED" ? 75 : 30;
-      p.hp -= dmg;
-      particles(s, p.fx + 0.5, p.fy + 0.4, tr.kind === "trapIED" ? "#f0b25b" : "#c23b2e", 16, 4);
-      s.shake = Math.max(s.shake, 0.45);
-      sfx.play(tr.kind === "trapIED" ? "shoot" : "hit");
-      removeObject(s, tr.id);
-      if (p.hp <= 0) { killPawn(s, p, "un piège"); return; }
+  // un animal proche d'un colon prend la fuite
+  let threat: Pawn | null = null, td = 7;
+  for (const q of s.pawns) {
+    if (q.team !== "colony" || q.dead) continue;
+    const d = dist(q.x, q.y, p.x, p.y);
+    if (d < td) { td = d; threat = q; }
+  }
+  if (threat && p.repick <= 0) {
+    p.repick = 0.9 + rand() * 0.6;
+    const ax = p.x - threat.x, ay = p.y - threat.y;
+    const len = Math.hypot(ax, ay) || 1;
+    const fx = clamp(Math.round(p.x + (ax / len) * (4 + rand() * 3)), 1, MAP_W - 2);
+    const fy = clamp(Math.round(p.y + (ay / len) * (4 + rand() * 3)), 1, MAP_H - 2);
+    const path = findPath(s, p.x, p.y, fx, fy, "animal");
+    if (path && path.length) { p.path = path; p.pi = 0; }
+    p.stateLabel = "Fuit";
+  } else if (!threat && p.repick <= 0) {
+    // broute / vagabonde paisiblement
+    p.repick = 2.5 + rand() * 3;
+    if (rand() < 0.55) { p.path = null; p.stateLabel = "Broute"; }
+    else {
+      const tx = clamp(p.x + Math.floor(rand() * 9 - 4), 1, MAP_W - 2);
+      const ty = clamp(p.y + Math.floor(rand() * 9 - 4), 1, MAP_H - 2);
+      const path = findPath(s, p.x, p.y, tx, ty, "animal");
+      if (path && path.length <= 8) { p.path = path; p.pi = 0; p.stateLabel = "Se déplace"; }
     }
   }
 
-  // ciblage
-  if (p.repick <= 0) {
-    p.repick = 2.2 + rand() * 1.2;
-    let target: Pawn | null = null, td = 12;
-    for (const q of s.pawns) {
-      if (q.team !== "colony" || q.dead) continue;
-      const d = dist(q.x, q.y, p.x, p.y);
-      if (d < td) { td = d; target = q; }
-    }
-    if (target) {
-      p.targetPawn = target.id;
-      goto(s, p, target.x, target.y);
-    } else {
-      p.targetPawn = null;
-      let bo: GObj | null = null, bd = 1e9;
-      for (const o of s.objects.values()) {
-        if (o.bp || RAID_SKIP.includes(o.kind)) continue;
-        const d = dist(o.x, o.y, p.x, p.y);
-        if (d < bd) { bd = d; bo = o; }
-      }
-      if (bo) {
-        p.targetObj = bo.id;
-        const adj = adjacentFree(s, bo.x, bo.y, "raider");
-        if (adj) goto(s, p, adj.x, adj.y); else goto(s, p, bo.x, bo.y);
-      }
-    }
-  }
+  // vitesse propre à l'espèce
+  const moving = moveAlongSpeed(s, p, dtSim, def.speed * 0.8);
+  void moving;
+}
 
-  const moving = moveAlong(s, p, dtSim);
-  if (moving) return;
-
-  // attaque
-  if (p.targetPawn !== undefined && p.targetPawn !== null) {
-    const t = s.pawns.find((q) => q.id === p.targetPawn && !q.dead);
-    if (t && dist(p.x, p.y, t.x, t.y) < 1.7) {
-      if (p.atkCd <= 0) {
-        p.atkCd = 1;
-        const dmg = Math.max(2, 6 + Math.floor(rand() * 5) + Math.round(tMod(p, "dmg")));
-        t.hp -= dmg;
-        addMemory(t, "A été blessé au combat", -9, 3);
-        particles(s, t.fx + 0.5, t.fy + 0.4, "#c23b2e", 6, 2.5);
-        s.shake = Math.max(s.shake, 0.22);
-        sfx.play("hit");
-        if (t.hp <= 0) killPawn(s, t, p.name);
-      }
-      return;
-    }
+/** Déplace le long du chemin avec une vitesse donnée (pour la faune). */
+function moveAlongSpeed(s: GameState, p: Pawn, dt: number, sp: number): boolean {
+  if (!p.path || p.pi >= p.path.length) { p.path = null; return false; }
+  const n = p.path[p.pi];
+  const dx = n.x - p.fx, dy = n.y - p.fy;
+  const d = Math.hypot(dx, dy);
+  const step = sp * dt;
+  if (d <= step) {
+    p.px = p.fx; p.py = p.fy;
+    p.fx = n.x; p.fy = n.y; p.x = n.x; p.y = n.y;
+    p.pi++;
+    if (p.pi >= p.path.length) p.path = null;
+  } else {
+    p.px = p.fx; p.py = p.fy;
+    p.fx += (dx / d) * step; p.fy += (dy / d) * step;
   }
-  if (p.targetObj !== undefined && p.targetObj !== null && (p.targetPawn === undefined || p.targetPawn === null)) {
-    const o = s.objects.get(p.targetObj);
-    if (o && !o.bp && !RAID_SKIP.includes(o.kind) && dist(p.x, p.y, o.x, o.y) < 1.7) {
-      if (p.atkCd <= 0) {
-        p.atkCd = 1;
-        o.hp -= 7 + Math.floor(rand() * 5);
-        particles(s, o.x + 0.5, o.y + 0.5, "#8a8f96", 4, 2);
-        sfx.play("hit");
-        if (o.hp <= 0) {
-          addLog(s, `Les pillards ont détruit ${baseLabel(s, o)}.`, "bad");
-          removeObject(s, o.id);
-          p.targetObj = null;
-          p.repick = 0;
-        }
-      }
-    }
+  p.walk += dt * 7;
+  return true;
+}
+
+/** Choisit une espèce selon les poids. */
+function pickSpecies(rng: () => number): AnimalSpecies {
+  const total = ANIMAL_ORDER.reduce((a, sp) => a + ANIMAL_DEFS[sp].weight, 0);
+  let r = rng() * total;
+  for (const sp of ANIMAL_ORDER) {
+    r -= ANIMAL_DEFS[sp].weight;
+    if (r <= 0) return sp;
+  }
+  return "cerf";
+}
+
+/** Sème la faune initiale, loin du camp. */
+function seedAnimals(s: GameState, count: number) {
+  const rng = s.rng;
+  let placed = 0, guard = 0;
+  while (placed < count && guard++ < count * 12) {
+    const x = Math.floor(rng() * MAP_W), y = Math.floor(rng() * MAP_H);
+    if (!terrainWalkable(s.terrain[idx(x, y)])) continue;
+    if (s.block[idx(x, y)] !== 0 || s.tileObj.has(`${x},${y}`)) continue;
+    if (Math.hypot(x - s.spawn.x, y - s.spawn.y) < 14) continue;
+    s.pawns.push(makeAnimal(s, pickSpecies(rng), x, y));
+    placed++;
+  }
+}
+
+/** Réapparition progressive de la faune autour de la carte. */
+function spawnAnimalWave(s: GameState) {
+  const st = STORYTELLERS[s.storyteller];
+  const animals = s.pawns.filter((p) => p.team === "animal").length;
+  const target = Math.round(24 * st.animalMult);
+  if (animals >= target) return;
+  const n = Math.min(3, target - animals);
+  for (let i = 0; i < n; i++) {
+    const spot = edgeSpawn(s);
+    s.pawns.push(makeAnimal(s, pickSpecies(s.rng), spot.x, spot.y));
   }
 }
 
@@ -1137,7 +1177,7 @@ function updateTurrets(s: GameState, dtSim: number) {
     o.cooldown = (o.cooldown ?? 0) - dtSim;
     let target: Pawn | null = null, td = 8.5;
     for (const q of s.pawns) {
-      if (q.team !== "raider" || q.dead) continue;
+      if (q.team !== "animal" || q.dead) continue;
       const d = dist(q.x, q.y, o.x, o.y);
       if (d < td) { td = d; target = q; }
     }
@@ -1164,24 +1204,6 @@ function edgeSpawn(s: GameState): { x: number; y: number } {
     if (terrainWalkable(s.terrain[idx(x, y)]) && s.block[idx(x, y)] === 0) return { x, y };
   }
   return { x: 1, y: 1 };
-}
-
-function triggerRaid(s: GameState) {
-  const st = STORYTELLERS[s.storyteller];
-  let count = Math.round(st.raidSize(s.day) * s.diffMult);
-  count = clamp(count, 1, 14);
-  const spot = edgeSpawn(s);
-  for (let i = 0; i < count; i++) {
-    const p = makePawn(s, { team: "raider", raider: true, x: clamp(spot.x + Math.floor(rand() * 3 - 1), 1, MAP_W - 2), y: clamp(spot.y + Math.floor(rand() * 3 - 1), 1, MAP_H - 2) });
-    p.targetObj = null; p.targetPawn = null;
-    s.pawns.push(p);
-  }
-  s.flash = 0.5;
-  s.shake = 0.55;
-  sfx.play("alarm");
-  addLog(s, `☠ RAID — ${count} pillards approchent !`, "bad");
-  const [a, b] = st.raidEvery;
-  s.nextRaidDay = s.day + a + rand() * (b - a);
 }
 
 function tryWanderer(s: GameState) {
@@ -1376,7 +1398,7 @@ export function update(s: GameState, dtReal: number, speedIdx: number, paused: b
   for (const p of [...s.pawns]) {
     if (p.dead) continue;
     if (p.team === "colony") updateColonist(s, p, dtSim, simMin);
-    else updateRaider(s, p, dtSim, simMin);
+    else updateAnimal(s, p, dtSim, simMin);
   }
 
   updateTurrets(s, dtSim);
@@ -1429,9 +1451,19 @@ export function update(s: GameState, dtReal: number, speedIdx: number, paused: b
     pt.vy += 6 * dtSim;
   }
 
-  // raids & vagabonds
-  if (s.day >= s.nextRaidDay) triggerRaid(s);
+  // faune & vagabonds
+  s.animalT += simMin;
+  if (s.animalT > 2880) { s.animalT = 0; spawnAnimalWave(s); } // nouvelle vague toutes les 2 journées
   if (s.day >= s.nextWanderDay) tryWanderer(s);
+
+  // alerte famine (une fois par journée simulée)
+  s.warnT += simMin;
+  if (s.warnT > 720) {
+    s.warnT = 0;
+    const hungry = s.pawns.filter((p) => p.team === "colony" && p.needs.food < 0.25).length;
+    if (hungry > 0) addLog(s, `⚠ ${hungry} colon${hungry > 1 ? "s" : ""} a faim — pensez à stocker des repas !`, "bad");
+    if (s.resources.food === 0) addLog(s, "⚠ Plus aucun repas en stock !", "bad");
+  }
 
   // richesse
   s.wealth = Math.floor(
