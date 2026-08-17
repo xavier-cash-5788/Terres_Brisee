@@ -76,6 +76,9 @@ export class Sfx {
       case "join": this.tone(392, 0.12, "triangle", 0.4); setTimeout(() => this.tone(523, 0.16, "triangle", 0.4), 130); break;
       case "levelup": this.tone(440, 0.1, "triangle", 0.4); setTimeout(() => this.tone(660, 0.18, "triangle", 0.4), 110); break;
       case "demolish": this.noise(0.2, 0.5, 250); this.tone(100, 0.18, "triangle", 0.4, -40); break;
+      case "shoot": this.noise(0.07, 0.4, 2000); this.tone(1200, 0.05, "square", 0.2, -700); break;
+      case "die": this.tone(160, 0.4, "sawtooth", 0.4, -110); break;
+      case "ui": this.tone(392, 0.12, "triangle", 0.4); setTimeout(() => this.tone(523, 0.16, "triangle", 0.4), 130); break;
     }
   }
 }

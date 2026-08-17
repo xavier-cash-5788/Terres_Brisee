@@ -1,517 +1,725 @@
 import {
-  BUILD_DEFS, COLONIST_NAMES, COLONY_NAMES, MAP_H, MAP_W, MINS_PER_SEC, RAIDER_NAMES,
-  RES_INFO, SHIRT_COLORS, SKIN_COLORS, SKILL_ORDER,
+  ADULT_AGE, BUILD_DEFS, CHILD_AGE_MULT, COLONIST_NAMES, COLONY_NAMES, DIFFICULTIES,
+  MAP_H, MAP_W, MINS_PER_SEC, POP_CAP, PREGNANCY_DAYS, RAIDER_NAMES, RES_INFO,
+  SEASON_DAYS, SKILL_ORDER, STORYTELLERS, TECHS, TRAITS, TRAIT_IDS, YEAR_DAYS,
 } from "./types";
-import type { BuildKind, GameState, GObj, ObjKind, Pawn, Res, SkillKey, WorkKey } from "./types";
-import { adjacentFree, dist, findPath, genTerrain, idx, inMap, mulberry32, nearestFreeNear, rebuildBlock, setBlockAt, blockValue, tileBlocked, terrainWalkable } from "./world";
+import type {
+  FxState, GameState, GObj, ObjKind, Pawn, Res, SkillKey,
+  TechId, Temperament, TraitDef, WorkKey,
+} from "./types";
+import {
+  adjacentFree, blockValue, dist, findPath, genTerrain, idx, inMap,
+  mulberry32, nearestFreeNear, rebuildBlock, setBlockAt, terrainWalkable,
+} from "./world";
+import { sfx } from "./audio";
 
-const key = (x: number, y: number) => `${x},${y}`;
 const rand = Math.random;
+const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
-export const dayOf = (s: GameState) => Math.floor(s.time / 1440) + 1;
-export const hourOf = (s: GameState) => Math.floor((s.time % 1440) / 60);
-export const fmtTime = (s: GameState) => {
-  const h = hourOf(s);
-  const m = Math.floor(s.time % 60);
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-};
-export const isNight = (s: GameState) => { const h = hourOf(s); return h >= 21 || h < 6; };
-
-export function seasonOf(day: number): { name: string; mult: number } {
-  const i = Math.floor((day - 1) / 8) % 4;
-  return [{ name: "Printemps", mult: 1.05 }, { name: "Été", mult: 1.3 }, { name: "Automne", mult: 0.85 }, { name: "Hiver", mult: 0.4 }][i];
+export function addLog(s: GameState, msg: string, kind: "good" | "bad" | "info") {
+  s.logs.push({ t: `${String(Math.floor(s.hour)).padStart(2, "0")}h`, day: Math.floor(s.day) + 1, msg, kind });
+  if (s.logs.length > 40) s.logs.shift();
 }
 
-export function addLog(s: GameState, text: string, kind: "info" | "good" | "bad" | "raid" = "info") {
-  s.log.unshift({ id: s.logId++, day: dayOf(s), time: fmtTime(s), text, kind });
-  if (s.log.length > 60) s.log.length = 60;
+export function particles(s: GameState, x: number, y: number, color: string, n: number, sp = 3) {
+  for (let i = 0; i < n; i++) {
+    const a = rand() * Math.PI * 2, v = sp * (0.4 + rand());
+    s.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 1, life: 0, maxLife: 0.4 + rand() * 0.4, color, size: 2 + rand() * 2.5 });
+  }
+  if (s.particles.length > 320) s.particles.splice(0, s.particles.length - 320);
 }
 
-export function skillLevel(xp: number): number { return Math.min(20, Math.floor(Math.sqrt(xp / 12))); }
+/* ============================ ADN / traits ============================ */
+function rollTraits(rng: () => number, count = 2, forbidden: string[] = []): string[] {
+  const out: string[] = [];
+  let guard = 0;
+  while (out.length < count && guard++ < 60) {
+    const t = TRAIT_IDS[Math.floor(rng() * TRAIT_IDS.length)];
+    if (out.includes(t) || forbidden.includes(t)) continue;
+    const def = TRAITS[t];
+    if (def.opposite && out.includes(def.opposite)) continue;
+    out.push(t);
+  }
+  return out;
+}
+export function traitDefs(p: Pawn): TraitDef[] { return p.traits.map((t) => TRAITS[t]).filter(Boolean); }
+function tMod(p: Pawn, key: keyof TraitDef["mods"]): number {
+  let v = 0;
+  for (const t of traitDefs(p)) { const m = (t.mods as Record<string, number | boolean | undefined>)[key]; if (typeof m === "number") v += m; }
+  return v;
+}
+function hasTrait(p: Pawn, id: string): boolean {
+  return p.traits.includes(id);
+}
 
+/* ============================ Mémoire & moral ============================ */
+export function addMemory(p: Pawn, text: string, mood: number, dur: number) {
+  const scale = tMod(p, "memoryScale") || (hasTrait(p, "paisible") ? 0.7 : hasTrait(p, "nerveux") ? 1.4 : 1);
+  p.memories.push({ text, mood: mood * scale, age: 0, dur });
+  if (p.memories.length > 14) p.memories.shift();
+}
+function memoryMood(p: Pawn): number {
+  let m = 0;
+  for (const mem of p.memories) m += mem.mood * clamp(1 - mem.age / mem.dur, 0, 1);
+  return m;
+}
+function computeMood(s: GameState, p: Pawn): number {
+  const t = p.personality.temperament;
+  let m = p.personality.baseMood + tMod(p, "mood");
+  if (t === "mélancolique") m -= 6;
+  if (t === "enjoué") m += 6;
+  m += memoryMood(p);
+  m += s.fx.mood;
+  m += (p.needs.food - 0.5) * 14 + (p.needs.energy - 0.5) * 10 + (p.needs.recreation - 0.5) * 12;
+  if (s.season === 3) m -= 4;
+  if (p.hp < p.maxHp * 0.5) m -= 8;
+  if (p.pregnant !== null) m += 4;
+  return clamp(Math.round(m), 3, 100);
+}
+
+/* ============================ Compétences ============================ */
+const xpNext = (lv: number) => Math.floor(35 * Math.pow(lv + 1, 1.35));
 function gainXp(s: GameState, p: Pawn, sk: SkillKey, amt: number) {
-  const before = skillLevel(p.xp[sk]);
-  p.xp[sk] += amt;
-  const after = skillLevel(p.xp[sk]);
-  if (after > before) { s.events.push("levelup"); addLog(s, `${p.name} atteint le niveau ${after} en ${sk}.`, "good"); }
+  const skill = p.skills[sk];
+  skill.xp += amt * (tMod(p, "xpMult") || 1);
+  while (skill.xp >= xpNext(skill.level)) {
+    skill.xp -= xpNext(skill.level); skill.level++;
+    addLog(s, `${p.name} — ${sk} niveau ${skill.level}`, "good");
+  }
+}
+export function skillOfJob(p: Pawn): SkillKey {
+  if (p.works.fight) return "combat";
+  if (p.works.build) return "construction";
+  if (p.works.mine) return "minage";
+  if (p.works.grow) return "agriculture";
+  if (p.works.care) return "soins";
+  if (p.works.forage) return "cuisine";
+  return "construction";
+}
+function bestSkill(p: Pawn): SkillKey {
+  let best = SKILL_ORDER[0];
+  for (const k of SKILL_ORDER) if (p.skills[k].level > p.skills[best].level) best = k;
+  return best;
 }
 
-// ---------- objets ----------
+/* ============================ Création ============================ */
+const SKIN_TONES = ["#e8b98a", "#d9a06b", "#c68863", "#a9714b", "#8d5a3b", "#f0c9a0"];
+const SHIRT_TONES = ["#b4543c", "#3f7d5c", "#4a6b96", "#b08a3e", "#7c4f77", "#5c8a8a", "#8a5c3c", "#a06a2e", "#617245", "#994f43"];
+const HAIR_TONES = ["#3a2a1e", "#5c3d24", "#8a6a3e", "#222", "#b8b0a0", "#7a3b24", "#d8c070"];
 
-function addObj(s: GameState, o: GObj) {
+function makeSkills(rng: () => number, child = false): Pawn["skills"] {
+  const out = {} as Pawn["skills"];
+  for (const k of SKILL_ORDER) out[k] = { xp: 0, level: child ? 0 : Math.floor(rng() * (rand() < 0.3 ? 7 : 4)) };
+  return out;
+}
+
+function makePawn(s: GameState, opts: {
+  name?: string; team: "colony" | "raider"; x: number; y: number;
+  raider?: boolean; child?: boolean; age?: number; sex?: "M" | "F";
+  parents?: Pawn[];
+}): Pawn {
+  const rng = s.rng;
+  const raider = !!opts.raider;
+  const child = !!opts.child;
+  const sex = opts.sex ?? (rng() < 0.5 ? "M" : "F");
+  const age = opts.age ?? (child ? 0 : 20 + Math.floor(rng() * 26));
+
+  let traits: string[];
+  if (opts.parents && opts.parents.length) {
+    traits = [];
+    for (const par of opts.parents) {
+      if (par.traits.length && rng() < 0.85) traits.push(par.traits[Math.floor(rng() * par.traits.length)]);
+    }
+    traits = [...new Set(traits)];
+    if (rng() < 0.35 || traits.length < 2) {
+      for (const t of rollTraits(rng, 2 - traits.length, traits)) if (!traits.includes(t)) traits.push(t);
+    }
+  } else {
+    traits = rollTraits(rng, 2);
+  }
+
+  const temperaments: Temperament[] = ["calme", "fougueux", "mélancolique", "enjoué"];
+  const maxHp = (raider ? 55 + Math.floor(rng() * 25) : 70 + Math.floor(rng() * 30)) + Math.round(tModNum(traits, "hp"));
+  const works: Record<WorkKey, boolean> = {
+    haul: true, chop: true, mine: true, build: true, grow: true, forage: true, care: true, fight: true,
+  };
+  if (child || raider) {
+    works.haul = false; works.chop = false; works.mine = false; works.build = false;
+    works.grow = false; works.forage = false; works.care = false;
+    if (child) works.fight = false;
+  }
+  if (raider && TRAITS[traits[0] ?? ""]?.mods.dmg === undefined && rng() < 0.3) traits = [...new Set([...traits, "bagarreur"])];
+
+  const p: Pawn = {
+    id: s.nextId++,
+    name: opts.name ?? (raider
+      ? RAIDER_NAMES[Math.floor(rng() * RAIDER_NAMES.length)] + "-" + (1 + Math.floor(rng() * 99))
+      : COLONIST_NAMES[Math.floor(rng() * COLONIST_NAMES.length)]),
+    sex, x: opts.x, y: opts.y, fx: opts.x, fy: opts.y, px: opts.x, py: opts.y,
+    team: opts.team ?? "colony", hp: maxHp, maxHp,
+    needs: raider
+      ? { energy: 1, food: 1, recreation: 1 }
+      : { energy: child ? 1 : 0.65 + rng() * 0.3, food: child ? 0.9 : 0.6 + rng() * 0.3, recreation: 0.7 + rng() * 0.3 },
+    mood: 60,
+    personality: {
+      baseMood: raider ? 40 : Math.round(48 + rng() * 26),
+      temperament: temperaments[Math.floor(rng() * temperaments.length)],
+    },
+    traits, memories: [],
+    age, birthday: Math.floor(rng() * YEAR_DAYS),
+    partnerId: null, pregnant: null, parentIds: (opts.parents ?? []).map((q) => q.id),
+    skills: makeSkills(rng, child),
+    works,
+    job: null, path: null, pi: 0,
+    carrying: undefined, carry: null,
+    workT: 0, atkCd: 0, repT: rng() * 0.4, repick: 0,
+    stateLabel: raider ? "Envahisseur" : "Arrive au camp",
+    seed: Math.floor(rng() * 100000), walk: 0,
+  };
+  p.mood = computeMood(s, p);
+  return p;
+}
+function tModNum(traits: string[], key: keyof TraitDef["mods"]): number {
+  let v = 0;
+  for (const t of traits) { const m = (TRAITS[t]?.mods as Record<string, number | boolean | undefined>)?.[key]; if (typeof m === "number") v += m; }
+  return v;
+}
+
+function makeObj(s: GameState, kind: ObjKind, x: number, y: number, extra: Partial<GObj> = {}): GObj {
+  const o: GObj = { id: s.nextId++, kind, x, y, hp: 30, maxHp: 30, ...extra };
   s.objects.set(o.id, o);
-  s.tileObj.set(key(o.x, o.y), o.id);
-  setBlockAt(s, o.x, o.y, blockValue(o));
+  s.tileObj.set(`${x},${y}`, o.id);
+  const bv = blockValue(o);
+  if (bv) setBlockAt(s, x, y, bv);
+  return o;
 }
-
-function removeObj(s: GameState, id: number) {
+function removeObject(s: GameState, id: number) {
   const o = s.objects.get(id);
   if (!o) return;
   s.objects.delete(id);
-  if (s.tileObj.get(key(o.x, o.y)) === id) s.tileObj.delete(key(o.x, o.y));
+  if (s.tileObj.get(`${o.x},${o.y}`) === id) s.tileObj.delete(`${o.x},${o.y}`);
   if (blockValue(o)) setBlockAt(s, o.x, o.y, 0);
   s.reserved.delete(id);
+  recomputeFx(s);
   for (const p of s.pawns) {
-    if (p.job && "objId" in p.job && p.job.objId === id) p.job = null;
-    if (p.targetObj === id) p.targetObj = null;
+    if (p.job && (p.job.type === "work" || p.job.type === "haul") && p.job.objId === id) { p.job = null; p.path = null; }
+    if (p.job?.type === "sleep" && p.job.bedId === id) { p.job = null; p.path = null; }
   }
 }
 
-function spawnItem(s: GameState, x: number, y: number, res: Res, amount: number) {
-  const o: GObj = { id: s.nextId++, kind: "item", x, y, hp: 1, maxHp: 1, maxWork: 0, res, amount };
-  addObj(s, o);
-}
-
-export function objLabel(o: GObj): string {
-  if (o.bp) return `Chantier : ${baseLabel(o.bp.of)}`;
-  return baseLabel(o.kind, o);
-}
-
-function baseLabel(kind: ObjKind, o?: GObj): string {
-  switch (kind) {
-    case "tree": return "Arbre";
-    case "rock": return "Roche";
-    case "steel": return "Ferraille";
-    case "bush": return o?.hasBerries ? "Buisson de baies" : "Buisson épuisé";
-    case "flower": return o?.hasBerries ? "Fleurs sauvages" : "Fleurs fanées";
-    case "wall": return "Mur";
-    case "door": return "Porte";
-    case "floor": return "Plancher";
-    case "bed": return "Lit";
-    case "campfire": return "Feu de camp";
-    case "torch": return "Torche";
-    case "trap": return "Piège à pointes";
-    case "turret": return "Tourelle";
-    case "item": return `${o?.amount ?? 0} ${RES_INFO[(o?.res ?? "wood") as Res].label.toLowerCase()}`;
-    case "plot":
-      return o?.plotState === 2 ? "Parcelle mûre" : o?.plotState === 1 ? `Parcelle semée (${Math.floor((o?.growth ?? 0) * 100)} %)` : "Parcelle vide";
+/* ============================ Effets globaux des bâtiments ============================ */
+export function recomputeFx(s: GameState) {
+  const f: FxState = { agri: 0, cons: 0, mine: 0, allWork: 0, mood: 0, wander: 1, heal: 1, research: 1, cook: 1, school: false };
+  for (const o of s.objects.values()) {
+    if (o.bp) continue;
+    switch (o.kind) {
+      case "well": f.agri = Math.min(0.24, f.agri + 0.08); break;
+      case "workbench": f.cons = Math.min(0.24, f.cons + 0.08); break;
+      case "forge": f.mine = Math.min(0.24, f.mine + 0.08); break;
+      case "windmill": f.allWork = Math.min(0.18, f.allWork + 0.06); break;
+      case "monument": f.mood += 4; break;
+      case "lighthouse": f.wander = Math.max(0.35, f.wander * 0.6); break;
+      case "hospital": f.heal = Math.max(f.heal, 2); break;
+      case "school": f.research = 2; f.school = true; break;
+      case "kitchen": f.cook = Math.max(f.cook, 2); break;
+      default: break;
+    }
   }
+  s.fx = f;
 }
 
-// ---------- pions ----------
-
-function makePawn(s: GameState, team: "colony" | "raider", x: number, y: number): Pawn {
-  const names = team === "colony" ? COLONIST_NAMES : RAIDER_NAMES;
-  const used = new Set(s.pawns.map((p) => p.name));
-  let name = names[Math.floor(rand() * names.length)];
-  for (let i = 0; i < 20 && used.has(name); i++) name = names[Math.floor(rand() * names.length)];
-  if (used.has(name)) name = `${name} ${["II", "le Vieux", "la Rousse", "Borgne"][Math.floor(rand() * 4)]}`;
-  const xp: Record<SkillKey, number> = { construction: 0, agriculture: 0, minage: 0, combat: 0, soins: 0 };
-  if (team === "colony") for (const k of SKILL_ORDER) xp[k] = Math.floor(rand() * rand() * 900);
-  const works: Record<WorkKey, boolean> = { haul: true, wood: true, mine: true, build: true, farm: true, forage: true, heal: team === "colony", fight: team === "colony" };
-  const day = dayOf(s);
-  return {
-    id: s.nextId++, name, team,
-    color: team === "colony" ? SHIRT_COLORS[Math.floor(rand() * SHIRT_COLORS.length)] : ["#5c2f28", "#4a3222", "#3d3d46", "#57303c"][Math.floor(rand() * 4)],
-    skin: SKIN_COLORS[Math.floor(rand() * SKIN_COLORS.length)],
-    x: x + 0.5, y: y + 0.5,
-    hp: team === "colony" ? 100 : Math.min(130, 55 + day * 3),
-    maxHp: team === "colony" ? 100 : Math.min(130, 55 + day * 3),
-    needs: { energy: 0.7 + rand() * 0.3, food: 0.6 + rand() * 0.4, joy: 0.5 + rand() * 0.4 },
-    mood: 0.65, xp, works,
-    job: null, path: null, carry: null,
-    attackCd: 0, workT: 0, repT: rand() * 0.4, retargetT: 0, refuseT: 0,
-    bedId: null, targetId: null, targetObj: null, sndT: 0,
-    stateLabel: team === "colony" ? "Arrive" : "Rôde",
-  };
-}
-
-// ---------- création de partie ----------
-
-export function createGame(storyteller: number, difficulty: number, colonyName: string): GameState {
-  const seed = (Date.now() ^ (Math.floor(rand() * 1e9))) >>> 0;
+/* ============================ Création de la partie ============================ */
+export function createGame(storytellerIdx: number, diffIdx: number, colonyName: string): GameState {
+  const seed = Math.floor(rand() * 1e9);
+  const rng = mulberry32(seed);
   const { terrain, noise, spawn } = genTerrain(seed);
   const s: GameState = {
-    time: 8 * 60, speed: 1, storyteller, difficulty,
-    colonyName: colonyName || COLONY_NAMES[Math.floor(rand() * COLONY_NAMES.length)],
-    seed, terrain, noise,
-    block: new Uint8Array(MAP_W * MAP_H),
-    objects: new Map(), tileObj: new Map(), nextId: 1,
-    stockpile: new Set(), pawns: [], projectiles: [],
-    resources: { wood: 55, stone: 35, food: 32, steel: 0, herbs: 6 },
-    reserved: new Map(), log: [], logId: 1, events: [],
-    raidActive: false, nextRaidAt: 0, nextJoinAt: 0,
-    kills: 0, wealth: 0, spawn,
-    deathGloom: 0, euphoria: 0, wealthT: 0, gameOver: null,
+    seed, rng, storyteller: storytellerIdx, diffMult: DIFFICULTIES[diffIdx].mult,
+    colonyName: colonyName || COLONY_NAMES[0],
+    timeMin: 8 * 60, day: 0, hour: 8, season: 0, year: 1,
+    terrain, noise, block: new Uint8Array(MAP_W * MAP_H),
+    pawns: [], objects: new Map(), tileObj: new Map(), nextId: 1,
+    stockpile: new Set(), reserved: new Map(),
+    resources: { wood: 60, food: 26, rock: 30, steel: 6 },
+    research: { points: 0, current: null, done: [] },
+    fx: { agri: 0, cons: 0, mine: 0, allWork: 0, mood: 0, wander: 1, heal: 1, research: 1, cook: 1, school: false },
+    particles: [], shake: 0, flash: 0,
+    nextRaidDay: 0, nextWanderDay: 0, coupleT: 60, researchT: 0,
+    logs: [], kills: 0, wealth: 0, spawn, gameOver: null,
   };
-  const rng = mulberry32(seed ^ 0x9e3779b9);
 
-  const scatter = (kind: ObjKind, count: number, minDist: number) => {
-    let placed = 0, guard = 0;
-    while (placed < count && guard++ < count * 40) {
-      const x = Math.floor(rng() * MAP_W), y = Math.floor(rng() * MAP_H);
-      const t = terrain[idx(x, y)];
-      if (t !== 0 && t !== 1) continue;
-      if (s.tileObj.has(key(x, y))) continue;
-      if (dist(x, y, spawn.x, spawn.y) < minDist) continue;
-      const o: GObj = { id: s.nextId++, kind, x, y, hp: 100, maxHp: 100, maxWork: 4 };
-      if (kind === "bush" || kind === "flower") { o.hasBerries = true; o.regrow = 0; }
-      addObj(s, o);
-      placed++;
-    }
-  };
-  scatter("tree", 105, 4);
-  scatter("rock", 38, 4);
-  scatter("steel", 7, 5);
-  scatter("bush", 17, 5);
-  scatter("flower", 11, 5);
+  // végétation & ressources naturelles
+  for (let i = 0; i < 1500; i++) {
+    const x = Math.floor(rng() * MAP_W), y = Math.floor(rng() * MAP_H);
+    if (!terrainWalkable(terrain[idx(x, y)])) continue;
+    if (Math.hypot(x - spawn.x, y - spawn.y) < 7) continue;
+    if (s.tileObj.has(`${x},${y}`)) continue;
+    makeObj(s, "tree", x, y, { hp: 30, maxHp: 30 });
+  }
+  for (let i = 0; i < 260; i++) {
+    const x = Math.floor(rng() * MAP_W), y = Math.floor(rng() * MAP_H);
+    if (s.terrain[idx(x, y)] !== 4 && !terrainWalkable(terrain[idx(x, y)])) continue;
+    if (s.tileObj.has(`${x},${y}`)) continue;
+    makeObj(s, "rock", x, y, { hp: 40, maxHp: 40 });
+  }
+  for (let i = 0; i < 90; i++) {
+    const x = Math.floor(rng() * MAP_W), y = Math.floor(rng() * MAP_H);
+    if (!terrainWalkable(terrain[idx(x, y)]) || s.tileObj.has(`${x},${y}`)) continue;
+    makeObj(s, "steel", x, y, { hp: 35, maxHp: 35 });
+  }
+  for (let i = 0; i < 150; i++) {
+    const x = Math.floor(rng() * MAP_W), y = Math.floor(rng() * MAP_H);
+    if (!terrainWalkable(terrain[idx(x, y)]) || s.tileObj.has(`${x},${y}`)) continue;
+    makeObj(s, "bush", x, y, { hp: 10, maxHp: 10, hasBerries: true });
+  }
+  for (let i = 0; i < 100; i++) {
+    const x = Math.floor(rng() * MAP_W), y = Math.floor(rng() * MAP_H);
+    if (!terrainWalkable(terrain[idx(x, y)]) || s.tileObj.has(`${x},${y}`)) continue;
+    makeObj(s, "flower", x, y, { hp: 5, maxHp: 5, hasBerries: true });
+  }
+  rebuildBlock(s);
 
-  // installation de départ
-  const cf: GObj = { id: s.nextId++, kind: "campfire", x: spawn.x - 1, y: spawn.y, hp: 50, maxHp: 50, maxWork: 0 };
-  addObj(s, cf);
-  for (let y = spawn.y - 1; y <= spawn.y + 1; y++)
-    for (let x = spawn.x + 2; x <= spawn.x + 4; x++) s.stockpile.add(key(x, y));
-
+  // trois fondateurs
+  const names = [...COLONIST_NAMES].sort(() => rand() - 0.5);
+  const sexes: ("M" | "F")[] = ["F", "M", "F"];
   for (let i = 0; i < 3; i++) {
-    const spot = nearestFreeNear(s, spawn.x + (i - 1), spawn.y + 2, "colony", 3) ?? spawn;
-    const p = makePawn(s, "colony", spot.x, spot.y);
+    const a = (i / 3) * Math.PI * 2;
+    const p = makePawn(s, { name: names[i], team: "colony", sex: sexes[i], x: spawn.x + Math.round(Math.cos(a) * 2), y: spawn.y + Math.round(Math.sin(a) * 2) });
+    gainXp(s, p, skillOfJob(p), 1);
     s.pawns.push(p);
   }
+  // ressources de départ + zone
+  const drops: [Res, number][] = [["wood", 40], ["food", 16], ["rock", 20]];
+  drops.forEach(([r, n], i) => {
+    const dx = [-2, 2, 0][i], dy = [1, 1, -2][i];
+    makeObj(s, "item", spawn.x + dx, spawn.y + dy, { res: r, amount: n });
+  });
+  for (let y = spawn.y + 2; y <= spawn.y + 4; y++)
+    for (let x = spawn.x - 3; x <= spawn.x - 1; x++) s.stockpile.add(`${x},${y}`);
 
-  scheduleNextRaid(s, true);
-  s.nextJoinAt = s.time + days(4 + rand() * 3);
-  addLog(s, `Trois survivants fondent « ${s.colonyName} ».`, "good");
-  addLog(s, "Désignez une zone de stockage, coupez du bois, semez des parcelles.", "info");
-  rebuildBlock(s);
+  const st = STORYTELLERS[storytellerIdx];
+  s.nextRaidDay = st.raidStart + rng() * 1.5;
+  s.nextWanderDay = st.wanderEvery[0] + rng() * (st.wanderEvery[1] - st.wanderEvery[0]);
+
+  addLog(s, `La colonie « ${s.colonyName} » est fondée.`, "good");
+  addLog(s, `${st.name} ${st.title.toLowerCase()} veillera sur votre histoire.`, "info");
   return s;
 }
 
-const days = (d: number) => d * 1440;
-
-function scheduleNextRaid(s: GameState, first = false) {
-  const day = dayOf(s);
-  const diff = [0.7, 1, 1.4][s.difficulty] ?? 1;
-  const interval = [1.45, 1, 0.7][s.difficulty] ?? 1;
-  let gap: number;
-  if (s.storyteller === 0) gap = days((first ? 4 : 6.5) + rand() * 2.5) * interval;
-  else if (s.storyteller === 1) gap = days(2.5 + rand() * 10) * interval;
-  else gap = days((first ? 6 : 10) + rand() * 4) * interval;
-  s.nextRaidAt = s.time + Math.max(days(1.2), gap / diff);
-  if (day < 2) s.nextRaidAt = Math.max(s.nextRaidAt, days(2) - (s.time - 0));
+/* ============================ Divers ============================ */
+function colonyCenter(s: GameState): { x: number; y: number } {
+  let x = 0, y = 0, n = 0;
+  for (const p of s.pawns) if (p.team === "colony") { x += p.x; y += p.y; n++; }
+  return n ? { x: x / n, y: y / n } : s.spawn;
 }
 
-// ---------- construction ----------
-
-export function canBuildAt(s: GameState, kind: BuildKind, x: number, y: number): boolean {
-  if (!inMap(x, y)) return false;
-  if (!terrainWalkable(s.terrain[idx(x, y)])) return false;
-  if (s.tileObj.has(key(x, y))) return false;
-  if (kind === "zone") return !s.stockpile.has(key(x, y));
-  return true;
+function spawnItem(s: GameState, x: number, y: number, res: Res, amount: number) {
+  if (amount <= 0) return;
+  const spot = nearestFreeNear(s, x, y, "colony", 3) ?? { x, y };
+  makeObj(s, "item", spot.x, spot.y, { res, amount });
 }
 
-export function affordCost(s: GameState, cost: Partial<Record<Res, number>>): boolean {
-  for (const r in cost) if (s.resources[r as Res] < (cost[r as Res] ?? 0)) return false;
-  return true;
-}
-
-export function tryBuild(s: GameState, kind: BuildKind, x: number, y: number): boolean {
-  if (!canBuildAt(s, kind, x, y)) return false;
-  const def = BUILD_DEFS[kind];
-  if (!affordCost(s, def.cost)) {
-    s.events.push("error");
-    return false;
-  }
-  for (const r in def.cost) s.resources[r as Res] -= def.cost[r as Res] ?? 0;
-  if (kind === "zone") {
-    s.stockpile.add(key(x, y));
-    s.events.push("place");
-    return true;
-  }
-  if (kind === "plot") {
-    addObj(s, { id: s.nextId++, kind: "plot", x, y, hp: def.hp, maxHp: def.hp, maxWork: 0, plotState: 0, growth: 0 });
-    s.events.push("place");
-    return true;
-  }
-  const of: ObjKind = kind as ObjKind;
-  addObj(s, {
-    id: s.nextId++, kind: "wall", x, y, hp: def.hp, maxHp: def.hp, maxWork: def.work,
-    bp: { of, progress: 0, total: def.work, cost: { ...def.cost } },
-  });
-  s.events.push("place");
-  return true;
-}
-
-export function demolish(s: GameState, id: number) {
-  const o = s.objects.get(id);
-  if (!o) return;
-  if (o.bp) {
-    for (const r in o.bp.cost) s.resources[r as Res] += o.bp.cost[r as Res] ?? 0;
-    addLog(s, "Chantier annulé, matériaux récupérés.", "info");
-  } else {
-    addLog(s, `${objLabel(o)} démoli.`, "info");
-  }
-  if (o.kind === "bed") for (const p of s.pawns) if (p.bedId === id) p.bedId = null;
-  removeObj(s, id);
-  s.events.push("demolish");
-}
-
-// ---------- helpers de simulation ----------
-
-function nearestStockpileTile(s: GameState, x: number, y: number): { x: number; y: number } | null {
-  let best: { x: number; y: number } | null = null, bd = 1e9;
-  for (const k of s.stockpile) {
-    const [px, py] = k.split(",").map(Number);
-    const d = (px - x) * (px - x) + (py - y) * (py - y);
-    if (d < bd) { bd = d; best = { x: px, y: py }; }
+function freeBed(s: GameState): GObj | null {
+  let best: GObj | null = null, bd = 1e9;
+  const c = colonyCenter(s);
+  for (const o of s.objects.values()) {
+    if ((o.kind !== "bed" && o.kind !== "bedroll" && o.kind !== "bigBed" && o.kind !== "hospital") || o.bp) continue;
+    const cap = o.kind === "bigBed" ? 2 : 1;
+    if ((o.sleepers ?? []).length >= cap) continue;
+    const d = dist(o.x, o.y, c.x, c.y);
+    if (d < bd) { bd = d; best = o; }
   }
   return best;
 }
 
-function goto(s: GameState, p: Pawn, tx: number, ty: number) {
-  const sx = Math.floor(p.x), sy = Math.floor(p.y);
-  if (sx === tx && sy === ty) { p.path = []; return true; }
-  p.path = findPath(s, sx, sy, tx, ty, p.team);
-  return p.path !== null;
+function goto(s: GameState, p: Pawn, tx: number, ty: number): boolean {
+  if (p.x === tx && p.y === ty) return true;
+  const path = findPath(s, p.x, p.y, tx, ty, p.team);
+  if (!path || path.length === 0) return false;
+  p.path = path; p.pi = 0;
+  return true;
 }
 
-function workSpot(s: GameState, p: Pawn, o: GObj): { x: number; y: number } | null {
-  if (!blockValue(o)) return { x: o.x, y: o.y };
-  return adjacentFree(s, o.x, o.y, p.team);
-}
-
-function killPawn(s: GameState, p: Pawn) {
-  const i = s.pawns.indexOf(p);
-  if (i >= 0) s.pawns.splice(i, 1);
-  for (const [oid, pid] of s.reserved) if (pid === p.id) s.reserved.delete(oid);
-  s.events.push("death");
-  if (p.team === "raider") {
-    s.kills++;
-    s.euphoria = Math.min(0.25, s.euphoria + 0.05);
-    const loot = 3 + Math.floor(rand() * 6);
-    spawnItem(s, Math.floor(p.x), Math.floor(p.y), "steel", loot);
-    addLog(s, `${p.name} est abattu. Il laisse ${loot} acier.`, "good");
-  } else {
-    s.deathGloom = Math.min(0.35, s.deathGloom + 0.14);
-    addLog(s, `${p.name} est mort. La colonie porte le deuil.`, "bad");
-    for (const q of s.pawns) if (q.team === "colony" && q.id !== p.id) q.needs.joy = Math.max(0, q.needs.joy - 0.15);
+/* ============================ Choix de travail ============================ */
+function nearestOf(s: GameState, p: Pawn, pred: (o: GObj) => boolean, maxDist = 1e9): GObj | null {
+  let best: GObj | null = null, bd = maxDist;
+  for (const o of s.objects.values()) {
+    if (!pred(o)) continue;
+    const d = dist(o.x, o.y, p.x, p.y);
+    if (d < bd) { bd = d; best = o; }
   }
+  return best;
 }
-
-function damagePawn(s: GameState, p: Pawn, dmg: number, from?: Pawn) {
-  p.hp -= dmg;
-  if (p.hp <= 0) {
-    killPawn(s, p);
-    if (from && from.team === "colony" && p.team === "raider") gainXp(s, from, "combat", 30);
-  }
-}
-
-function raiders(s: GameState) { return s.pawns.filter((p) => p.team === "raider"); }
-function colonists(s: GameState) { return s.pawns.filter((p) => p.team === "colony"); }
-
-function spawnRaid(s: GameState) {
-  const day = dayOf(s);
-  const diffMult = [0.7, 1, 1.4][s.difficulty] ?? 1;
-  let size = Math.round((1.6 + day * 0.5) * diffMult);
-  if (s.storyteller === 1) size = rand() < 0.25 ? size * 2 : size; // Randal frappe fort parfois
-  if (s.storyteller === 2) size = Math.min(size, 5 + Math.floor(day / 6));
-  size = Math.max(2, Math.min(16, size));
-  let placed = 0, guard = 0;
-  while (placed < size && guard++ < 500) {
-    const side = Math.floor(rand() * 4);
-    const x = side === 0 ? 0 : side === 1 ? MAP_W - 1 : Math.floor(rand() * MAP_W);
-    const y = side === 2 ? 0 : side === 3 ? MAP_H - 1 : Math.floor(rand() * MAP_H);
-    if (tileBlocked(s, x, y, "raider")) continue;
-    s.pawns.push(makePawn(s, "raider", x, y));
-    placed++;
-  }
-  s.raidActive = true;
-  s.events.push("alarm");
-  addLog(s, `RAID — ${placed} assaillants approchent des ${["nord", "sud", "ouest", "est"][Math.floor(rand() * 4)]}.`, "raid");
-}
-
-// ---------- mise à jour des colons ----------
 
 function findJob(s: GameState, p: Pawn) {
-  p.job = null; p.path = null; p.workT = 0;
-  const px = p.x, py = p.y;
+  if (p.team === "raider" || p.dead) return;
+  const child = p.age < ADULT_AGE;
 
-  // 1 — sommeil
-  if (p.needs.energy < 0.22 || (isNight(s) && p.needs.energy < 0.62)) {
-    let bed = p.bedId != null ? s.objects.get(p.bedId) : undefined;
-    if (bed && (bed.bp || bed.kind !== "bed")) { p.bedId = null; bed = undefined; }
-    if (!bed) {
-      let bd = 1e9;
-      for (const o of s.objects.values()) {
-        if (o.kind !== "bed" || o.bp) continue;
-        if (s.pawns.some((q) => q.id !== p.id && q.bedId === o.id)) continue;
-        const d = (o.x - px) ** 2 + (o.y - py) ** 2;
-        if (d < bd) { bd = d; bed = o; }
+  // — faim : manger direct (baies) ou prendre un repas —
+  if (p.needs.food < 0.45) {
+    if (!child && p.works.forage && p.needs.food < 0.35) {
+      const bush = nearestOf(s, p, (o) => o.kind === "bush" && !o.bp && !!o.hasBerries && !s.reserved.has(o.id), 9);
+      if (bush && goto(s, p, bush.x, bush.y)) {
+        p.job = { type: "work", objId: bush.id }; p.stateLabel = "Mange des baies"; return;
       }
-      if (bed) p.bedId = bed.id;
     }
-    if (bed && goto(s, p, bed.x, bed.y)) {
-      p.job = { type: "sleep", bedId: bed.id }; p.stateLabel = "Va dormir"; return;
-    }
-    if (p.needs.energy < 0.3) {
-      p.job = { type: "sleep", bedId: null }; p.path = null; p.stateLabel = "Dort à la belle étoile"; return;
+    if (s.resources.food >= 1) {
+      const fire = nearestOf(s, p, (o) => (o.kind === "campfire" || o.kind === "kitchen") && !o.bp);
+      if (fire && goto(s, p, fire.x, fire.y)) { p.job = { type: "eat" }; p.stateLabel = "Prend un repas"; return; }
     }
   }
 
-  // 2 — manger
-  if (p.needs.food < 0.35 && s.resources.food > 0) {
-    const spot = nearestStockpileTile(s, Math.floor(px), Math.floor(py));
-    p.job = { type: "eat" };
-    p.stateLabel = "Va manger";
-    if (spot) goto(s, p, spot.x, spot.y); else p.path = [];
+  // — sommeil —
+  if (p.needs.energy < 0.4 || (s.hour >= 22 || s.hour < 6)) {
+    const bed = freeBed(s);
+    if (bed && goto(s, p, bed.x, bed.y)) { p.job = { type: "sleep", bedId: bed.id }; p.stateLabel = "Va dormir"; return; }
+    if (p.needs.energy < 0.3) { p.job = { type: "sleep", bedId: null }; p.path = null; p.stateLabel = "Dort à la belle étoile"; return; }
+  }
+
+  if (child) {
+    findChildJob(s, p);
     return;
   }
 
-  // 3 — transporter
-  if (p.works.haul) {
+  // — combat —
+  if (p.works.fight) {
+    let target: Pawn | null = null, td = 1e9;
+    for (const q of s.pawns) {
+      if (q.team !== "raider" || q.dead) continue;
+      const d = dist(q.x, q.y, p.x, p.y);
+      if (d < td) { td = d; target = q; }
+    }
+    if (target && td < 40 && goto(s, p, target.x, target.y)) {
+      p.job = { type: "fight", targetId: target.id }; p.stateLabel = "Combat"; return;
+    }
+  }
+
+  // — soin des blessés (hôpital) —
+  if (p.works.care && s.fx.heal > 1) {
+    let hurt: Pawn | null = null, hd = 1e9;
+    for (const q of s.pawns) {
+      if (q.team !== "colony" || q.dead || q.hp >= q.maxHp - 4) continue;
+      const d = dist(q.x, q.y, p.x, p.y);
+      if (d < hd) { hd = d; hurt = q; }
+    }
+    if (hurt && goto(s, p, hurt.x, hurt.y)) { p.job = { type: "tend", pawnId: hurt.id }; p.stateLabel = `Soigne ${hurt.name}`; return; }
+  }
+
+  // — enterrer les morts —
+  if (p.works.care) {
+    let corpse: GObj | null = null, cd = 1e9;
+    for (const o of s.objects.values()) {
+      if (o.kind !== "corpse" || s.reserved.has(o.id)) continue;
+      const d = dist(o.x, o.y, p.x, p.y);
+      if (d < cd) { cd = d; corpse = o; }
+    }
+    if (corpse) {
+      let grave: GObj | null = null, gd = 1e9;
+      for (const o of s.objects.values()) {
+        if (o.kind !== "grave" || o.bp || o.occupied) continue;
+        const d = dist(o.x, o.y, corpse.x, corpse.y);
+        if (d < gd) { gd = d; grave = o; }
+      }
+      if (grave && goto(s, p, corpse.x, corpse.y)) {
+        s.reserved.set(corpse.id, p.id); s.reserved.set(grave.id, p.id);
+        p.job = { type: "bury", corpseId: corpse.id, graveId: grave.id };
+        p.stateLabel = "Enterre un défunt"; return;
+      }
+    }
+  }
+
+  // — construction —
+  if (p.works.build) {
     let best: GObj | null = null, bd = 1e9;
     for (const o of s.objects.values()) {
-      if (o.kind !== "item") continue;
-      if (s.reserved.has(o.id) && s.reserved.get(o.id) !== p.id) continue;
-      const d = (o.x - px) ** 2 + (o.y - py) ** 2;
+      if (!o.bp || s.reserved.has(o.id)) continue;
+      const d = dist(o.x, o.y, p.x, p.y);
       if (d < bd) { bd = d; best = o; }
     }
     if (best) {
-      s.reserved.set(best.id, p.id);
-      if (goto(s, p, best.x, best.y)) { p.job = { type: "haul", objId: best.id }; p.stateLabel = "Va chercher des ressources"; return; }
-      s.reserved.delete(best.id);
+      const adj = adjacentFree(s, best.x, best.y, "colony");
+      if (adj && goto(s, p, adj.x, adj.y)) {
+        s.reserved.set(best.id, p.id);
+        p.job = { type: "work", objId: best.id }; p.stateLabel = "Construit"; return;
+      }
     }
   }
 
-  // 4 — travaux (priorité : récolte > semer/construire > miner > bois > cueillette)
-  type Cand = { o: GObj; d: number; prio: number };
-  let bestW: Cand | null = null;
-  for (const o of s.objects.values()) {
-    if (p.needs.food < 0.25 && o.kind !== "bush") continue; // affamé : priorité absolue à la nourriture
-    if (o.bp) {
-      if (!p.works.build) continue;
-    } else if (o.kind === "plot") {
-      if (!p.works.farm) continue;
-      if (o.plotState === 1) continue; // pousse : rien à faire
-    } else if (o.kind === "tree") { if (!p.works.wood) continue; }
-    else if (o.kind === "rock" || o.kind === "steel") { if (!p.works.mine) continue; }
-    else if (o.kind === "bush" || o.kind === "flower") {
-      if (!p.works.forage || !o.hasBerries) continue;
-      if (o.kind === "bush" && p.needs.food < 0.35) continue; // affamé : mangera directement (étape dédiée)
-    } else continue;
-    if (s.reserved.has(o.id) && s.reserved.get(o.id) !== p.id) continue;
-    let prio = 0;
-    if (o.bp) prio = 5;
-    else if (o.kind === "plot") prio = o.plotState === 2 ? 9 : 6;
-    else if (o.kind === "rock" || o.kind === "steel") prio = 4;
-    else if (o.kind === "tree") prio = 3;
-    else prio = 2;
-    const spot = workSpot(s, p, o);
-    if (!spot) continue;
-    const d = (o.x - px) ** 2 + (o.y - py) ** 2;
-    if (!bestW || prio > bestW.prio || (prio === bestW.prio && d < bestW.d)) bestW = { o, d, prio };
-  }
-  if (bestW) {
-    const spot = workSpot(s, p, bestW.o);
-    if (spot && goto(s, p, spot.x, spot.y)) {
-      s.reserved.set(bestW.o.id, p.id);
-      p.job = { type: "work", objId: bestW.o.id };
-      p.stateLabel = workVerb(bestW.o);
-      return;
-    }
-  }
-
-  // 5 — manger des baies sur pied si affamé et rien d'autre
-  if (p.needs.food < 0.35 && p.works.forage) {
+  // — récolte parcelles mûres —
+  if (p.works.grow) {
     let best: GObj | null = null, bd = 1e9;
     for (const o of s.objects.values()) {
-      if ((o.kind !== "bush" && o.kind !== "flower") || !o.hasBerries) continue;
-      const d = (o.x - px) ** 2 + (o.y - py) ** 2;
+      if (o.kind !== "plot" && o.kind !== "greenhouse") continue;
+      if (o.bp || o.plotState !== 2 || s.reserved.has(o.id)) continue;
+      const d = dist(o.x, o.y, p.x, p.y);
+      if (d < bd) { bd = d; best = o; }
+    }
+    if (best) {
+      const adj = adjacentFree(s, best.x, best.y, "colony");
+      if (adj && goto(s, p, adj.x, adj.y)) {
+        s.reserved.set(best.id, p.id);
+        p.job = { type: "work", objId: best.id }; p.stateLabel = "Récolte"; return;
+      }
+    }
+  }
+
+  // — transport vers le stock —
+  if (p.works.haul && !p.carry && s.stockpile.size > 0) {
+    let best: GObj | null = null, bd = 1e9;
+    for (const o of s.objects.values()) {
+      if (o.kind !== "item" || o.bp || s.reserved.has(o.id)) continue;
+      if (o.res === "flower" && !p.works.care) continue;
+      if (o.res !== "flower" && o.res !== "food" && s.resources.food < 4) continue;
+      const d = dist(o.x, o.y, p.x, p.y);
       if (d < bd) { bd = d; best = o; }
     }
     if (best && goto(s, p, best.x, best.y)) {
-      p.job = { type: "work", objId: best.id };
       s.reserved.set(best.id, p.id);
-      p.stateLabel = "Cherche à manger";
-      return;
+      p.job = { type: "haul", objId: best.id }; p.stateLabel = "Va chercher des ressources"; return;
     }
   }
 
-  // 6 — soins
-  if (p.works.heal && s.resources.herbs > 0) {
-    const patient = s.pawns.find((q) => q.team === "colony" && q.id !== p.id && q.hp < q.maxHp - 12 && q.job?.type === "sleep");
-    if (patient) {
-      const spot = adjacentFree(s, Math.floor(patient.x), Math.floor(patient.y), p.team);
-      if (spot && goto(s, p, spot.x, spot.y)) {
-        p.job = { type: "heal", targetId: patient.id };
-        p.stateLabel = `Soigne ${patient.name}`;
+  // — récolte / extraction / cueillette / semis —
+  if (!child) {
+    type Cand = { o: GObj; d: number; prio: number };
+    let bestW: Cand | null = null;
+    for (const o of s.objects.values()) {
+      if (p.needs.food < 0.25 && o.kind !== "bush") continue;
+      if (o.bp) {
+        continue;
+      } else if (o.kind === "tree") { if (!p.works.chop) continue; }
+      else if (o.kind === "rock" || o.kind === "steel") { if (!p.works.mine) continue; }
+      else if (o.kind === "bush" || o.kind === "flower") {
+        if (!p.works.forage || !o.hasBerries) continue;
+        if (o.kind === "bush" && p.needs.food < 0.35) continue;
+      }
+      else if (o.kind === "plot" || o.kind === "greenhouse") {
+        if (!p.works.grow || o.plotState !== 0) continue;
+      }
+      else continue;
+      if (s.reserved.has(o.id)) continue;
+      const d = dist(o.x, o.y, p.x, p.y);
+      if (d > 90) continue;
+      const prio = o.kind === "plot" || o.kind === "greenhouse" ? 3 : o.kind === "bush" || o.kind === "flower" ? 2 : 1;
+      const score = d - prio * 6;
+      if (!bestW || score < bestW.d) bestW = { o, d: score, prio };
+    }
+    if (bestW) {
+      const adj = adjacentFree(s, bestW.o.x, bestW.o.y, "colony");
+      if (adj && goto(s, p, adj.x, adj.y)) {
+        s.reserved.set(bestW.o.id, p.id);
+        p.job = { type: "work", objId: bestW.o.id };
+        p.stateLabel = bestW.o.kind === "tree" ? "Coupe du bois"
+          : bestW.o.kind === "rock" ? "Extrait de la pierre"
+          : bestW.o.kind === "steel" ? "Récupère de l'acier"
+          : bestW.o.kind === "bush" ? "Cueille des baies"
+          : bestW.o.kind === "flower" ? "Cueille des fleurs"
+          : "Sème";
         return;
       }
     }
   }
 
-  // 7 — humeur basse : refuse de travailler un moment
-  if (p.mood < 0.3 && p.refuseT <= 0) {
-    p.refuseT = 90;
-    addLog(s, `${p.name} craque et refuse de travailler.`, "bad");
+  // — détente —
+  if (p.needs.recreation < (child ? 0.8 : 0.55)) {
+    const seat = nearestOf(s, p, (o) => (o.kind === "chair" || o.kind === "recTable") && !o.bp && !s.reserved.has(o.id), 40);
+    if (seat && goto(s, p, seat.x, seat.y)) {
+      s.reserved.set(seat.id, p.id);
+      p.job = { type: "recreation", seatId: seat.id };
+      p.stateLabel = seat.kind === "recTable" ? "Joue aux dés" : "Se repose"; return;
+    }
   }
 
-  // 8 — flâner
-  if (p.needs.joy < 0.6 || p.refuseT > 0) {
-    let tx = Math.floor(px), ty = Math.floor(py);
-    let fire: GObj | null = null, fd = 1e9;
-    for (const o of s.objects.values()) if (o.kind === "campfire" && !o.bp) { const d = (o.x - px) ** 2 + (o.y - py) ** 2; if (d < fd) { fd = d; fire = o; } }
-    if (fire && fd < 144) { const sp = adjacentFree(s, fire.x, fire.y, p.team); if (sp) { tx = sp.x; ty = sp.y; } }
-    else { tx = Math.max(0, Math.min(MAP_W - 1, Math.floor(px + (rand() - 0.5) * 10))); ty = Math.max(0, Math.min(MAP_H - 1, Math.floor(py + (rand() - 0.5) * 10))); }
-    const spot = tileBlocked(s, tx, ty, p.team) ? nearestFreeNear(s, tx, ty, p.team, 3) : { x: tx, y: ty };
-    if (spot && goto(s, p, spot.x, spot.y)) { p.job = { type: "wander", tx: spot.x, ty: spot.y }; p.stateLabel = fire ? "Se réchauffe au feu" : "Flâne"; return; }
-  }
-  p.stateLabel = "Inactif";
+  // — errer —
+  p.job = { type: "wander" };
+  p.stateLabel = child ? "Joue dehors" : "Inactif";
 }
 
-function workVerb(o: GObj): string {
-  if (o.bp) return "Construit";
-  switch (o.kind) {
-    case "tree": return "Coupe du bois";
-    case "rock": return "Mine la roche";
-    case "steel": return "Récupère l'acier";
-    case "bush": return "Cueille des baies";
-    case "flower": return "Cueille des herbes";
-    case "plot": return o.plotState === 2 ? "Récolte" : "Sème";
-    default: return "Travaille";
+function findChildJob(s: GameState, p: Pawn) {
+  if (p.needs.recreation < 0.8) {
+    const seat = nearestOf(s, p, (o) => (o.kind === "chair" || o.kind === "recTable") && !o.bp && !s.reserved.has(o.id), 60);
+    if (seat && goto(s, p, seat.x, seat.y)) {
+      s.reserved.set(seat.id, p.id);
+      p.job = { type: "recreation", seatId: seat.id }; p.stateLabel = "Joue"; return;
+    }
   }
+  p.job = { type: "wander" };
+  p.stateLabel = "Joue dehors";
 }
 
+/* ============================ Déplacement ============================ */
+function speedOf(s: GameState, p: Pawn): number {
+  let sp = 3.2 + tMod(p, "speed");
+  if (p.carry) sp *= 0.85;
+  const floorId = s.tileObj.get(`${p.x},${p.y}`);
+  if (floorId) {
+    const fo = s.objects.get(floorId);
+    if (fo && (fo.kind === "floorWood" || fo.kind === "stoneFloor")) sp *= 1.15;
+  }
+  return Math.max(1.6, sp);
+}
+
+function moveAlong(s: GameState, p: Pawn, dt: number): boolean {
+  if (!p.path || p.pi >= p.path.length) { p.path = null; return false; }
+  const n = p.path[p.pi];
+  const dx = n.x - p.fx, dy = n.y - p.fy;
+  const d = Math.hypot(dx, dy);
+  const sp = speedOf(s, p) * dt;
+  if (d <= sp) {
+    p.px = p.fx; p.py = p.fy;
+    p.fx = n.x; p.fy = n.y; p.x = n.x; p.y = n.y;
+    p.pi++;
+    if (p.pi >= p.path.length) p.path = null;
+  } else {
+    p.px = p.fx; p.py = p.fy;
+    p.fx += (dx / d) * sp; p.fy += (dy / d) * sp;
+  }
+  p.walk += dt * 7;
+  return true;
+}
+
+/* ============================ Travail sur chantier / ressources ============================ */
 const WORK_SKILL: Partial<Record<ObjKind, SkillKey>> = {
-  tree: "agriculture", rock: "minage", steel: "minage", bush: "agriculture", flower: "soins", plot: "agriculture",
+  tree: "agriculture", rock: "minage", steel: "minage", bush: "agriculture", flower: "soins", plot: "agriculture", greenhouse: "agriculture",
 };
-
 const WORK_MAX: Partial<Record<ObjKind, number>> = {
-  tree: 4.2, rock: 5.5, steel: 4.5, bush: 2.6, flower: 2.2, plot: 2.4,
+  tree: 4.2, rock: 5.5, steel: 4.5, bush: 2.6, flower: 2.2, plot: 2.4, greenhouse: 2.4,
 };
 
+function fxForKind(s: GameState, k: ObjKind): number {
+  let f = 1 + s.fx.allWork;
+  if (k === "tree") f *= 1 + s.fx.mine;
+  if (k === "rock" || k === "steel") f *= 1 + s.fx.mine;
+  if (k === "plot" || k === "greenhouse" || k === "bush") f *= 1 + s.fx.agri;
+  return f;
+}
+
+function finishWork(s: GameState, p: Pawn, o: GObj) {
+  switch (o.kind) {
+    case "tree": {
+      const amt = 12 + Math.floor(rand() * 8);
+      spawnItem(s, o.x, o.y, "wood", amt);
+      gainXp(s, p, "agriculture", 22);
+      removeObject(s, o.id);
+      break;
+    }
+    case "rock": {
+      const amt = 10 + Math.floor(rand() * 7);
+      spawnItem(s, o.x, o.y, "rock", amt);
+      gainXp(s, p, "minage", 24);
+      removeObject(s, o.id);
+      break;
+    }
+    case "steel": {
+      const amt = 6 + Math.floor(rand() * 5);
+      spawnItem(s, o.x, o.y, "steel", amt);
+      gainXp(s, p, "minage", 26);
+      removeObject(s, o.id);
+      break;
+    }
+    case "bush": {
+      o.hasBerries = false;
+      if (p.needs.food < 0.6) {
+        p.needs.food = clamp(p.needs.food + 0.22, 0, 1);
+        addMemory(p, "A grignoté des baies sauvages", 2, 1);
+      } else spawnItem(s, o.x, o.y, "food", 2);
+      gainXp(s, p, "agriculture", 10);
+      break;
+    }
+    case "flower": {
+      o.hasBerries = false;
+      spawnItem(s, o.x, o.y, "food", 2);
+      gainXp(s, p, "soins", 12);
+      break;
+    }
+    case "plot":
+    case "greenhouse": {
+      const amt = o.kind === "greenhouse" ? 6 : 4;
+      spawnItem(s, o.x, o.y, "food", amt);
+      o.plotState = 0; o.growth = 0;
+      gainXp(s, p, "agriculture", 26);
+      break;
+    }
+    default: break;
+  }
+  particles(s, o.x + 0.5, o.y + 0.5, o.kind === "tree" ? "#8fb565" : o.kind === "rock" ? "#aab0b8" : "#d9a05b", 8);
+}
+
+function progressWork(s: GameState, p: Pawn, o: GObj, dt: number) {
+  let rate = (0.8 + p.skills.construction.level * 0.12) * (tMod(p, "workSpeed") || 1) * (0.75 + p.mood / 200);
+  if (o.bp) rate *= 1 + s.fx.cons + s.fx.allWork;
+  else rate *= fxForKind(s, o.kind);
+  p.workT += dt * rate;
+  if (o.bp) {
+    o.bp.work += dt * rate;
+    if (o.bp.work >= o.bp.workMax) completeBuild(s, o);
+  } else {
+    const max = WORK_MAX[o.kind] ?? 3;
+    if (p.workT >= max) {
+      p.workT = 0;
+      finishWork(s, p, o);
+      s.reserved.delete(o.id);
+      p.job = null;
+    }
+  }
+}
+
+function completeBuild(s: GameState, o: GObj) {
+  const def = BUILD_DEFS[o.bp!.def];
+  o.bp = undefined;
+  o.hp = o.maxHp = def.hp;
+  const bv = blockValue(o);
+  if (bv) setBlockAt(s, o.x, o.y, bv);
+  if (o.kind === "zone") s.stockpile.add(`${o.x},${o.y}`);
+  if (o.kind === "plot" || o.kind === "greenhouse") o.plotState = 0;
+  if (o.kind === "bed" || o.kind === "bedroll" || o.kind === "bigBed" || o.kind === "hospital") o.sleepers = [];
+  recomputeFx(s);
+  particles(s, o.x + 0.5, o.y + 0.5, "#d9973b", 10);
+  addLog(s, `${def.name} terminé(e).`, "good");
+}
+
+/* ============================ Colon ============================ */
 function updateColonist(s: GameState, p: Pawn, dtSim: number, simMin: number) {
+  const isNight = s.hour >= 21 || s.hour < 6;
+  const child = p.age < ADULT_AGE;
+
   // besoins
-  p.needs.food = Math.max(0, p.needs.food - simMin / (1440 * 0.92));
-  p.needs.joy = Math.max(0, p.needs.joy - simMin / (1440 * 1.25));
-  if (p.job?.type === "sleep") p.needs.energy = Math.min(1, p.needs.energy + simMin / (1440 * 0.3));
-  else p.needs.energy = Math.max(0, p.needs.energy - simMin / (1440 * 0.78));
-  if (p.needs.food <= 0) p.hp -= simMin * 0.03;
-  p.refuseT -= dtSim;
-  p.attackCd -= dtSim;
-  p.sndT -= dtSim;
+  let energyDrain = 0.0011;
+  if (isNight && hasTrait(p, "noctambule")) energyDrain *= 0.5;
+  if (child) energyDrain *= 1.15;
+  p.needs.energy = clamp(p.needs.energy - energyDrain * simMin, 0, 1);
+  p.needs.food = clamp(p.needs.food - (child ? 0.0008 : 0.0006) * simMin, 0, 1);
+  p.needs.recreation = clamp(p.needs.recreation - (child ? 0.0013 : 0.0009) * simMin, 0, 1);
+
+  // guérison
+  p.hp = clamp(p.hp + 0.0022 * s.fx.heal * simMin, 0, p.maxHp);
+  if (p.hp <= 0) { killPawn(s, p, "blessures"); return; }
+
+  // faim extrême
+  if (p.needs.food <= 0.001) {
+    p.hp -= 0.05 * simMin;
+    if (p.hp <= 0) { killPawn(s, p, "famine"); return; }
+  }
 
   // moral
-  p.mood = Math.max(0, Math.min(1,
-    0.52
-    + (p.needs.food - 0.5) * 0.42
-    + (p.needs.energy - 0.5) * 0.34
-    + (p.needs.joy - 0.5) * 0.3
-    - s.deathGloom + s.euphoria
-    + (p.job?.type === "sleep" && p.bedId == null ? -0.07 : 0)
-  ));
+  p.mood = computeMood(s, p);
+  for (const m of p.memories) m.age += simMin / 1440;
+  p.memories = p.memories.filter((m) => m.age < m.dur);
 
-  if (p.hp <= 0) { killPawn(s, p); return; }
+  p.atkCd -= dtSim;
+  p.repick -= dtSim;
 
   // interruption : combat (on finit d'abord de transporter sa cargaison)
-  if (p.works.fight && !p.carry && p.job?.type !== "fight" && p.job?.type !== "sleep") {
-    let enemy: Pawn | null = null, bd = 144;
-    for (const q of s.pawns) if (q.team === "raider") { const d = (q.x - p.x) ** 2 + (q.y - p.y) ** 2; if (d < bd) { bd = d; enemy = q; } }
-    if (enemy) { p.job = { type: "fight", targetId: enemy.id }; p.path = null; p.workT = 0; }
+  if (p.works.fight && !p.carry && !child && p.job?.type !== "fight" && p.job?.type !== "sleep") {
+    let near = false;
+    for (const q of s.pawns) if (q.team === "raider" && !q.dead && dist(q.x, q.y, p.x, p.y) < 26) { near = true; break; }
+    if (near) {
+      if (p.job && (p.job.type === "work" || p.job.type === "haul")) s.reserved.delete(p.job.objId);
+      p.job = null; p.path = null;
+    }
   }
-  // interruption : épuisement
-  if (p.needs.energy < 0.12 && p.job?.type !== "sleep" && !p.carry) { p.job = null; }
-  // interruption : faim critique
+  // interruption : épuisement / faim critique
+  if (p.needs.energy < 0.12 && !p.carry && p.job?.type !== "sleep") p.job = null;
   if (p.needs.food < 0.18 && !p.carry && p.job && p.job.type !== "eat" && p.job.type !== "sleep") p.job = null;
 
   // validité du travail en cours
@@ -519,441 +727,727 @@ function updateColonist(s: GameState, p: Pawn, dtSim: number, simMin: number) {
     const jobId = p.job.objId;
     const o = s.objects.get(jobId);
     if (!o) { s.reserved.delete(jobId); p.job = null; }
-    else if (p.job.type === "work" && o.kind === "plot" && o.plotState === 1) p.job = null;
+    else if (p.job.type === "work" && (o.kind === "plot" || o.kind === "greenhouse") && o.plotState === 1) p.job = null;
   }
-  if (p.job?.type === "fight") {
-    const t = s.pawns.find((q) => q.id === (p.job as { targetId: number }).targetId);
-    if (!t) p.job = null;
-  }
-  if (p.job?.type === "heal") {
-    const t = s.pawns.find((q) => q.id === (p.job as { targetId: number }).targetId);
-    if (!t || t.hp >= t.maxHp - 5) p.job = null;
+  if (p.job?.type === "bury") {
+    if (!s.objects.has(p.job.corpseId) || !s.objects.has(p.job.graveId)) {
+      s.reserved.delete(p.job.corpseId); s.reserved.delete(p.job.graveId);
+      p.job = null; p.path = null; p.carrying = undefined;
+    }
   }
 
   p.repT -= dtSim;
   if (!p.job && p.repT <= 0) { p.repT = 0.35 + rand() * 0.3; findJob(s, p); }
 
-  // exécution
-  const moving = moveAlong(p, dtSim, 3.2);
+  const moving = moveAlong(s, p, dtSim);
   if (moving) return;
 
   const job = p.job;
-  if (!job) { p.stateLabel = "Inactif"; return; }
+  if (!job) { p.stateLabel = child ? "Flâne" : "Inactif"; return; }
 
   switch (job.type) {
+    case "wander": {
+      if (p.repick <= 0) {
+        p.repick = 1.5 + rand() * 2.5;
+        const tx = clamp(p.x + Math.floor(rand() * 7 - 3), 1, MAP_W - 2);
+        const ty = clamp(p.y + Math.floor(rand() * 7 - 3), 1, MAP_H - 2);
+        const path = findPath(s, p.x, p.y, tx, ty, p.team);
+        if (path && path.length <= 7) { p.path = path; p.pi = 0; }
+      }
+      break;
+    }
     case "sleep": {
-      p.stateLabel = job.bedId != null ? "Dort" : "Dort à la belle étoile";
-      if (p.needs.energy >= 0.99 || (p.needs.energy > 0.55 && !isNight(s) && s.raidActive)) {
-        p.job = null; p.stateLabel = "Se réveille";
+      p.stateLabel = "Dort";
+      p.needs.energy = clamp(p.needs.energy + 0.0042 * simMin, 0, 1);
+      p.needs.recreation = clamp(p.needs.recreation + 0.0011 * simMin, 0, 1);
+      if (job.bedId !== null) {
+        const bed = s.objects.get(job.bedId);
+        if (bed) {
+          bed.sleepers = bed.sleepers ?? [];
+          if (!bed.sleepers.includes(p.id)) bed.sleepers.push(p.id);
+        }
+      }
+      if (p.needs.energy > 0.96 || (s.hour >= 7 && s.hour < 21 && p.needs.energy > 0.5)) {
+        if (job.bedId !== null) {
+          const bed = s.objects.get(job.bedId);
+          if (bed?.sleepers) bed.sleepers = bed.sleepers.filter((i) => i !== p.id);
+        }
+        p.job = null; p.path = null;
       }
       break;
     }
     case "eat": {
-      if (s.resources.food > 0) {
-        s.resources.food--;
-        p.needs.food = Math.min(1, p.needs.food + 0.5);
-        p.needs.joy = Math.min(1, p.needs.joy + 0.05);
-        s.events.push("eat");
+      if (s.resources.food >= 1) {
+        s.resources.food -= 1;
+        p.needs.food = clamp(p.needs.food + 0.42, 0, 1);
+        p.needs.recreation = clamp(p.needs.recreation + 0.06, 0, 1);
+        gainXp(s, p, "cuisine", 4);
+        addMemory(p, "Un bon repas chaud", 3, 1.5);
+        particles(s, p.fx + 0.5, p.fy + 0.3, "#d98f4e", 5, 2);
       }
-      p.job = null;
-      break;
-    }
-    case "wander": {
-      p.needs.joy = Math.min(1, p.needs.joy + 0.12);
-      p.job = null;
-      break;
-    }
-    case "fight": {
-      const t = s.pawns.find((q) => q.id === job.targetId);
-      if (!t) { p.job = null; break; }
-      const d = dist(p.x, p.y, t.x, t.y);
-      if (d > 1.5) {
-        if (!p.path || p.path.length === 0 || p.retargetT <= 0) {
-          p.retargetT = 0.5;
-          goto(s, p, Math.floor(t.x), Math.floor(t.y)) ;
-        }
-        p.retargetT -= dtSim;
-        p.stateLabel = "Court au combat";
-      } else if (p.attackCd <= 0) {
-        p.attackCd = 1.0;
-        const dmg = 4 + skillLevel(p.xp.combat) * 0.7 + rand() * 4;
-        damagePawn(s, t, dmg, p);
-        s.events.push("hit");
-        gainXp(s, p, "combat", 8);
-        p.stateLabel = `Combat ${t.name}`;
-      }
-      break;
-    }
-    case "haul": {
-      const o = s.objects.get(job.objId);
-      if (!o) { p.job = null; break; }
-      if (!p.carry) {
-        p.carry = { res: o.res as Res, amount: o.amount ?? 1 };
-        removeObj(s, o.id);
-        const spot = nearestStockpileTile(s, Math.floor(p.x), Math.floor(p.y));
-        if (!spot) {
-          s.resources[p.carry.res] += p.carry.amount;
-          p.carry = null; p.job = null;
-          addLog(s, "Pas de zone de stockage : les ressources rejoignent la réserve.", "info");
-        } else if (!goto(s, p, spot.x, spot.y)) {
-          s.resources[p.carry.res] += p.carry.amount;
-          p.carry = null; p.job = null;
-        }
-        p.stateLabel = "Transporte";
-      } else {
-        s.resources[p.carry.res] += p.carry.amount;
-        p.carry = null; p.job = null;
-      }
-      break;
-    }
-    case "heal": {
-      const t = s.pawns.find((q) => q.id === job.targetId);
-      if (!t) { p.job = null; break; }
-      p.workT += dtSim;
-      p.stateLabel = `Soigne ${t.name}`;
-      if (p.workT >= 4) {
-        s.resources.herbs = Math.max(0, s.resources.herbs - 1);
-        t.hp = Math.min(t.maxHp, t.hp + 38);
-        s.events.push("heal");
-        gainXp(s, p, "soins", 40);
-        addLog(s, `${p.name} a soigné ${t.name} avec des herbes.`, "good");
-        p.job = null; p.workT = 0;
-      }
+      p.job = null; p.path = null;
       break;
     }
     case "work": {
       const o = s.objects.get(job.objId);
-      if (!o) { p.job = null; break; }
-      const sk = WORK_SKILL[o.bp ? o.bp.of : o.kind] ?? "construction";
-      const mult = 1 + skillLevel(p.xp[sk]) * 0.09;
-      p.workT += dtSim * mult;
-      if (p.sndT <= 0) {
-        p.sndT = 0.7;
-        s.events.push(o.bp ? "build" : o.kind === "rock" || o.kind === "steel" ? "mine" : o.kind === "tree" ? "chop" : "harvest");
+      if (!o) { s.reserved.delete(job.objId); p.job = null; break; }
+      if (dist(p.x, p.y, o.x, o.y) > 1.6) {
+        const adj = adjacentFree(s, o.x, o.y, "colony");
+        if (adj && goto(s, p, adj.x, adj.y)) break;
+        s.reserved.delete(job.objId); p.job = null; break;
       }
-      p.stateLabel = workVerb(o);
-      if (o.bp) {
-        o.bp.progress = Math.min(o.bp.total, o.bp.progress + dtSim * mult);
-        if (o.bp.progress >= o.bp.total) {
-          finishWork(s, p, o);
-          p.job = null; p.workT = 0;
-          s.reserved.delete(o.id);
+      progressWork(s, p, o, dtSim);
+      break;
+    }
+    case "haul": {
+      const o = s.objects.get(job.objId);
+      if (!o || o.kind !== "item") { s.reserved.delete(job.objId); p.job = null; break; }
+      if (!p.carry) {
+        if (dist(p.x, p.y, o.x, o.y) > 1.2) {
+          if (goto(s, p, o.x, o.y)) break;
+          s.reserved.delete(job.objId); p.job = null; break;
         }
-      } else if (p.workT >= (WORK_MAX[o.kind] ?? 3)) {
-        finishWork(s, p, o);
-        p.job = null; p.workT = 0;
-        s.reserved.delete(o.id);
+        p.carry = { res: o.res as Res, amount: o.amount ?? 1 };
+        p.carrying = { kind: "res", res: o.res as Res, amount: o.amount ?? 1 };
+        removeObject(s, o.id);
+        p.stateLabel = "Transporte";
+        if (!gotoStock(s, p)) { dropCarry(s, p); p.job = null; }
+      } else {
+        if (!gotoStock(s, p)) { dropCarry(s, p); p.job = null; }
+      }
+      break;
+    }
+    case "bury": {
+      const corpse = s.objects.get(job.corpseId);
+      const grave = s.objects.get(job.graveId);
+      if (!corpse || !grave || grave.occupied) {
+        s.reserved.delete(job.corpseId); s.reserved.delete(job.graveId);
+        p.job = null; p.carrying = undefined; break;
+      }
+      if (!p.carrying || p.carrying.kind !== "corpse") {
+        if (dist(p.x, p.y, corpse.x, corpse.y) > 1.2) { if (goto(s, p, corpse.x, corpse.y)) break; p.job = null; break; }
+        p.carrying = { kind: "corpse", corpseId: corpse.id };
+        removeObject(s, corpse.id);
+        p.stateLabel = "Porte le défunt";
+      }
+      if (dist(p.x, p.y, grave.x, grave.y) > 1.2) { if (goto(s, p, grave.x, grave.y)) break; p.job = null; break; }
+      grave.occupied = corpse.corpseName ?? "Inconnu";
+      p.carrying = undefined;
+      s.reserved.delete(job.corpseId); s.reserved.delete(job.graveId);
+      addMemory(p, `A enterré ${grave.occupied}`, 8, 4);
+      addLog(s, `${p.name} a enterré ${grave.occupied} avec respect.`, "good");
+      particles(s, grave.x + 0.5, grave.y + 0.5, "#9aa0a8", 8, 2);
+      p.job = null;
+      break;
+    }
+    case "tend": {
+      const q = s.pawns.find((w) => w.id === job.pawnId);
+      if (!q || q.dead || q.hp >= q.maxHp - 2) { p.job = null; break; }
+      if (dist(p.x, p.y, q.x, q.y) > 1.6) { if (goto(s, p, q.x, q.y)) break; p.job = null; break; }
+      p.workT += dtSim;
+      if (p.workT > 2.5) {
+        p.workT = 0;
+        q.hp = clamp(q.hp + 14, 0, q.maxHp);
+        gainXp(s, p, "soins", 12);
+        particles(s, q.fx + 0.5, q.fy + 0.4, "#d97b6c", 6, 2);
+        addMemory(q, `A été soigné par ${p.name}`, 6, 3);
+        p.job = null;
+      }
+      break;
+    }
+    case "recreation": {
+      const seat = job.seatId !== null ? s.objects.get(job.seatId) : null;
+      if (job.seatId !== null && !seat) { s.reserved.delete(job.seatId); p.job = null; break; }
+      p.stateLabel = seat?.kind === "recTable" ? "Joue aux dés" : child ? "Joue" : "Se détend";
+      const rate = seat?.kind === "recTable" ? 0.0038 : 0.0026;
+      p.needs.recreation = clamp(p.needs.recreation + rate * simMin, 0, 1);
+      p.needs.energy = clamp(p.needs.energy + 0.0008 * simMin, 0, 1);
+      if (p.needs.recreation > 0.92) {
+        if (job.seatId !== null) s.reserved.delete(job.seatId);
+        p.job = null; p.path = null;
+      }
+      break;
+    }
+    case "fight": {
+      const t = s.pawns.find((q) => q.id === job.targetId && q.team === "raider" && !q.dead);
+      if (!t) { p.job = null; p.path = null; break; }
+      const d = dist(p.x, p.y, t.x, t.y);
+      if (d > 1.6) {
+        if (p.repick <= 0) { p.repick = 0.7; goto(s, p, t.x, t.y); }
+        break;
+      }
+      if (p.atkCd <= 0) {
+        p.atkCd = 0.9;
+        const dmg = Math.max(2, 4 + p.skills.combat.level + Math.round(tMod(p, "dmg")) + (p.personality.temperament === "fougueux" ? 2 : 0) - Math.floor(rand() * 3));
+        t.hp -= dmg;
+        gainXp(s, p, "combat", 6);
+        particles(s, t.fx + 0.5, t.fy + 0.4, "#d95d4a", 5, 2.5);
+        sfx.play("hit");
+        if (t.hp <= 0) killPawn(s, t, p.name);
       }
       break;
     }
   }
 }
 
-function finishWork(s: GameState, p: Pawn, o: GObj) {
-  if (o.bp) {
-    o.bp.progress = o.bp.total;
-    const of = o.bp.of;
-    o.kind = of; o.bp = undefined;
-    o.maxWork = 0;
-    if (of === "turret") { o.cd = 0.5; o.angle = 0; }
-    setBlockAt(s, o.x, o.y, blockValue(o));
-    s.events.push("build");
-    gainXp(s, p, "construction", 35);
+function gotoStock(s: GameState, p: Pawn): boolean {
+  if (s.stockpile.size === 0) return false;
+  let bx = 0, by = 0, bd = 1e9;
+  for (const key of s.stockpile) {
+    const [x, y] = key.split(",").map(Number);
+    const d = dist(x, y, p.x, p.y);
+    if (d < bd) { bd = d; bx = x; by = y; }
+  }
+  if (p.x === bx && p.y === by) {
+    if (p.carry && p.carry.res && p.carry.res !== "flower") {
+      s.resources[p.carry.res] += p.carry.amount ?? 0;
+      gainXp(s, p, skillOfJob(p), 2);
+    }
+    p.carry = null; p.carrying = undefined;
+    p.job = null; p.path = null;
+    return true;
+  }
+  return goto(s, p, bx, by);
+}
+
+function dropCarry(s: GameState, p: Pawn) {
+  if (p.carry && p.carry.res !== "flower") {
+    spawnItem(s, p.x, p.y, p.carry.res, p.carry.amount ?? 1);
+  }
+  p.carry = null; p.carrying = undefined;
+}
+
+/* ============================ Mort & cadavres ============================ */
+function killPawn(s: GameState, p: Pawn, cause: string) {
+  if (p.dead) return;
+  p.dead = true;
+  const i = s.pawns.indexOf(p);
+  if (i >= 0) s.pawns.splice(i, 1);
+  for (const [oid, pid] of s.reserved) if (pid === p.id) s.reserved.delete(oid);
+  for (const o of s.objects.values()) if (o.sleepers) o.sleepers = o.sleepers.filter((x) => x !== p.id);
+
+  // cadavre
+  makeObj(s, "corpse", p.x, p.y, {
+    hp: 1, maxHp: 1, corpseName: p.name, corpseTeam: p.team,
+    timer: p.team === "colony" ? 10 : 6,
+  });
+
+  particles(s, p.fx + 0.5, p.fy + 0.5, "#c23b2e", 14, 3);
+  sfx.play("die");
+
+  if (p.team === "raider") {
+    s.kills++;
+    if (rand() < 0.8) spawnItem(s, p.x, p.y, "steel", 1 + Math.floor(rand() * 2));
+    if (rand() < 0.35) spawnItem(s, p.x, p.y, "food", 1);
+    addLog(s, `${p.name} a été abattu.`, "good");
+    for (const q of s.pawns) if (q.team === "colony" && dist(q.x, q.y, p.x, p.y) < 16) addMemory(q, "A vu un pillard mordre la poussière", 5, 3);
     return;
   }
-  switch (o.kind) {
-    case "tree": {
-      const amt = 12 + Math.floor(rand() * 8);
-      spawnItem(s, o.x, o.y, "wood", amt);
-      gainXp(s, p, "agriculture", 22);
-      removeObj(s, o.id);
-      break;
-    }
-    case "rock": {
-      spawnItem(s, o.x, o.y, "stone", 16 + Math.floor(rand() * 8));
-      gainXp(s, p, "minage", 26);
-      removeObj(s, o.id);
-      break;
-    }
-    case "steel": {
-      spawnItem(s, o.x, o.y, "steel", 8 + Math.floor(rand() * 6));
-      gainXp(s, p, "minage", 30);
-      removeObj(s, o.id);
-      break;
-    }
-    case "bush": {
-      o.hasBerries = false;
-      o.regrow = 1440 * (1.6 + rand());
-      if (p.needs.food < 0.4) {
-        p.needs.food = Math.min(1, p.needs.food + 0.4);
-        s.events.push("eat");
-      } else {
-        spawnItem(s, o.x, o.y, "food", 6 + Math.floor(rand() * 5));
-        gainXp(s, p, "agriculture", 16);
-      }
-      break;
-    }
-    case "flower": {
-      o.hasBerries = false;
-      o.regrow = 1440 * (3 + rand() * 2);
-      spawnItem(s, o.x, o.y, "herbs", 3 + Math.floor(rand() * 3));
-      gainXp(s, p, "soins", 18);
-      break;
-    }
-    case "plot": {
-      if (o.plotState === 2) {
-        const amt = 10 + skillLevel(p.xp.agriculture) + Math.floor(rand() * 4);
-        spawnItem(s, o.x, o.y, "food", amt);
-        gainXp(s, p, "agriculture", 24);
-        o.plotState = 0; o.growth = 0;
-        s.events.push("harvest");
-      } else {
-        o.plotState = 1; o.growth = 0;
-        gainXp(s, p, "agriculture", 12);
-      }
-      break;
-    }
+
+  // colon décédé
+  addLog(s, `${p.name} est mort (${cause}).`, "bad");
+  for (const q of s.pawns) {
+    if (q.team !== "colony" || q.dead) continue;
+    const d = dist(q.x, q.y, p.x, p.y);
+    if (q.partnerId === p.id) { addMemory(q, `A perdu ${p.name}, son amour`, -28, 8); q.partnerId = null; }
+    else if (q.parentIds.includes(p.id)) addMemory(q, `A perdu son parent ${p.name}`, -24, 7);
+    else if (d < 14) addMemory(q, `A vu mourir ${p.name}`, -14, 5);
+    else addMemory(q, `Deuil de ${p.name}`, -7, 4);
+  }
+  s.shake = 0.5;
+  const alive = s.pawns.filter((q) => q.team === "colony").length;
+  if (alive === 0) {
+    s.gameOver = { day: Math.floor(s.day) + 1, wealth: s.wealth, kills: s.kills, people: 0 };
+    addLog(s, "Le dernier colon est tombé. La colonie s'éteint.", "bad");
   }
 }
 
-// ---------- mise à jour des assaillants ----------
+/* ============================ Assaillants ============================ */
+const RAID_SKIP: ObjKind[] = ["zone", "trap", "trapIED", "grave", "corpse", "floorWood", "stoneFloor", "plot", "item"];
 
-function updateRaider(s: GameState, p: Pawn, dtSim: number) {
-  p.attackCd -= dtSim;
-  p.retargetT -= dtSim;
+function updateRaider(s: GameState, p: Pawn, dtSim: number, simMin: number) {
+  p.needs.food = 1;
+  p.atkCd -= dtSim;
+  p.repick -= dtSim;
+  p.hp = clamp(p.hp + 0.001 * simMin, 0, p.maxHp);
 
-  if (p.retargetT <= 0) {
-    p.retargetT = 0.6;
-    p.targetId = null; p.targetObj = null;
-    let bd = 1e9;
+  // pièges
+  const foot = s.tileObj.get(`${p.x},${p.y}`);
+  if (foot) {
+    const tr = s.objects.get(foot);
+    if (tr && (tr.kind === "trap" || tr.kind === "trapIED")) {
+      const dmg = tr.kind === "trapIED" ? 75 : 30;
+      p.hp -= dmg;
+      particles(s, p.fx + 0.5, p.fy + 0.4, tr.kind === "trapIED" ? "#f0b25b" : "#c23b2e", 16, 4);
+      s.shake = Math.max(s.shake, 0.45);
+      sfx.play(tr.kind === "trapIED" ? "shoot" : "hit");
+      removeObject(s, tr.id);
+      if (p.hp <= 0) { killPawn(s, p, "un piège"); return; }
+    }
+  }
+
+  // ciblage
+  if (p.repick <= 0) {
+    p.repick = 2.2 + rand() * 1.2;
+    let target: Pawn | null = null, td = 12;
     for (const q of s.pawns) {
-      if (q.team !== "colony") continue;
-      const d = (q.x - p.x) ** 2 + (q.y - p.y) ** 2;
-      if (d < bd) { bd = d; p.targetId = q.id; }
+      if (q.team !== "colony" || q.dead) continue;
+      const d = dist(q.x, q.y, p.x, p.y);
+      if (d < td) { td = d; target = q; }
     }
-    if (p.targetId == null) {
-      bd = 1e9;
+    if (target) {
+      p.targetPawn = target.id;
+      goto(s, p, target.x, target.y);
+    } else {
+      p.targetPawn = null;
+      let bo: GObj | null = null, bd = 1e9;
       for (const o of s.objects.values()) {
-        if (o.bp || o.kind === "item" || o.kind === "floor" || o.kind === "plot") continue;
-        const d = (o.x - p.x) ** 2 + (o.y - p.y) ** 2;
-        if (d < bd) { bd = d; p.targetObj = o.id; }
+        if (o.bp || RAID_SKIP.includes(o.kind)) continue;
+        const d = dist(o.x, o.y, p.x, p.y);
+        if (d < bd) { bd = d; bo = o; }
+      }
+      if (bo) {
+        p.targetObj = bo.id;
+        const adj = adjacentFree(s, bo.x, bo.y, "raider");
+        if (adj) goto(s, p, adj.x, adj.y); else goto(s, p, bo.x, bo.y);
       }
     }
   }
 
-  const target = p.targetId != null ? s.pawns.find((q) => q.id === p.targetId) : undefined;
-  if (target) {
-    const d = dist(p.x, p.y, target.x, target.y);
-    p.stateLabel = "À l'assaut";
-    if (d <= 1.45) {
-      if (p.attackCd <= 0) {
-        p.attackCd = 1.1;
-        damagePawn(s, target, 5 + dayOf(s) * 0.25 + rand() * 4);
-        s.events.push("hit");
-      }
-      return;
-    }
-    if (!p.path || p.path.length === 0) {
-      const spot = adjacentFree(s, Math.floor(target.x), Math.floor(target.y), "raider") ?? { x: Math.floor(target.x), y: Math.floor(target.y) };
-      if (!goto(s, p, spot.x, spot.y)) attackBlockingNear(s, p);
-    }
-    moveAlong(p, dtSim, 3.0);
-    return;
-  }
+  const moving = moveAlong(s, p, dtSim);
+  if (moving) return;
 
-  const obj = p.targetObj != null ? s.objects.get(p.targetObj) : undefined;
-  if (obj) {
-    p.stateLabel = "Pille";
-    const d = dist(p.x, p.y, obj.x + 0.5, obj.y + 0.5);
-    if (d <= 1.6) {
-      if (p.attackCd <= 0) {
-        p.attackCd = 1.1;
-        obj.hp -= 8 + rand() * 5;
-        s.events.push("hit");
-        if (obj.hp <= 0) { addLog(s, `Les assaillants détruisent : ${objLabel(obj).toLowerCase()}.`, "bad"); removeObj(s, obj.id); p.targetObj = null; }
+  // attaque
+  if (p.targetPawn !== undefined && p.targetPawn !== null) {
+    const t = s.pawns.find((q) => q.id === p.targetPawn && !q.dead);
+    if (t && dist(p.x, p.y, t.x, t.y) < 1.7) {
+      if (p.atkCd <= 0) {
+        p.atkCd = 1;
+        const dmg = Math.max(2, 6 + Math.floor(rand() * 5) + Math.round(tMod(p, "dmg")));
+        t.hp -= dmg;
+        addMemory(t, "A été blessé au combat", -9, 3);
+        particles(s, t.fx + 0.5, t.fy + 0.4, "#c23b2e", 6, 2.5);
+        s.shake = Math.max(s.shake, 0.22);
+        sfx.play("hit");
+        if (t.hp <= 0) killPawn(s, t, p.name);
       }
       return;
     }
-    if (!p.path || p.path.length === 0) {
-      const spot = adjacentFree(s, obj.x, obj.y, "raider");
-      if (spot && !goto(s, p, spot.x, spot.y)) attackBlockingNear(s, p);
+  }
+  if (p.targetObj !== undefined && p.targetObj !== null && (p.targetPawn === undefined || p.targetPawn === null)) {
+    const o = s.objects.get(p.targetObj);
+    if (o && !o.bp && !RAID_SKIP.includes(o.kind) && dist(p.x, p.y, o.x, o.y) < 1.7) {
+      if (p.atkCd <= 0) {
+        p.atkCd = 1;
+        o.hp -= 7 + Math.floor(rand() * 5);
+        particles(s, o.x + 0.5, o.y + 0.5, "#8a8f96", 4, 2);
+        sfx.play("hit");
+        if (o.hp <= 0) {
+          addLog(s, `Les pillards ont détruit ${baseLabel(s, o)}.`, "bad");
+          removeObject(s, o.id);
+          p.targetObj = null;
+          p.repick = 0;
+        }
+      }
     }
-    moveAlong(p, dtSim, 3.0);
-    return;
   }
-  // erre
-  if (!p.path || p.path.length === 0) {
-    const sp = nearestFreeNear(s, Math.max(0, Math.min(MAP_W - 1, s.spawn.x + Math.floor((rand() - 0.5) * 8))), Math.max(0, Math.min(MAP_H - 1, s.spawn.y + Math.floor((rand() - 0.5) * 8))), "raider", 4);
-    if (sp) goto(s, p, sp.x, sp.y);
-  }
-  moveAlong(p, dtSim, 2.6);
 }
 
-function attackBlockingNear(s: GameState, p: Pawn) {
-  let best: GObj | null = null, bd = 100;
+/* ============================ Tourelles ============================ */
+function updateTurrets(s: GameState, dtSim: number) {
   for (const o of s.objects.values()) {
-    if (o.bp || o.kind === "item" || o.kind === "floor" || o.kind === "plot") continue;
-    if (!blockValue(o)) continue;
-    const d = (o.x - p.x) ** 2 + (o.y - p.y) ** 2;
-    if (d < bd) { bd = d; best = o; }
+    if (o.kind !== "turret" || o.bp) continue;
+    o.cooldown = (o.cooldown ?? 0) - dtSim;
+    let target: Pawn | null = null, td = 8.5;
+    for (const q of s.pawns) {
+      if (q.team !== "raider" || q.dead) continue;
+      const d = dist(q.x, q.y, o.x, o.y);
+      if (d < td) { td = d; target = q; }
+    }
+    if (target) {
+      o.angle = Math.atan2(target.fy - o.y, target.fx - o.x);
+      if ((o.cooldown ?? 0) <= 0) {
+        o.cooldown = 1.05;
+        target.hp -= 10 + Math.floor(rand() * 5);
+        particles(s, target.fx + 0.5, target.fy + 0.4, "#f0b25b", 4, 3);
+        s.shake = Math.max(s.shake, 0.12);
+        sfx.play("shoot");
+        if (target.hp <= 0) killPawn(s, target, "une tourelle");
+      }
+    }
   }
-  if (best) p.targetObj = best.id;
 }
 
-// ---------- déplacement ----------
-
-function moveAlong(p: Pawn, dtSim: number, speed: number): boolean {
-  if (!p.path || p.path.length === 0) return false;
-  const wp = p.path[0];
-  const tx = wp.x + 0.5, ty = wp.y + 0.5;
-  const dx = tx - p.x, dy = ty - p.y;
-  const d = Math.hypot(dx, dy);
-  const step = speed * dtSim;
-  if (d <= step) {
-    p.x = tx; p.y = ty;
-    p.path.shift();
-    return p.path.length > 0;
+/* ============================ Raids & vagabonds ============================ */
+function edgeSpawn(s: GameState): { x: number; y: number } {
+  for (let i = 0; i < 40; i++) {
+    const side = Math.floor(rand() * 4);
+    const x = side === 0 ? 1 : side === 1 ? MAP_W - 2 : 1 + Math.floor(rand() * (MAP_W - 2));
+    const y = side === 2 ? 1 : side === 3 ? MAP_H - 2 : 1 + Math.floor(rand() * (MAP_H - 2));
+    if (terrainWalkable(s.terrain[idx(x, y)]) && s.block[idx(x, y)] === 0) return { x, y };
   }
-  p.x += (dx / d) * step;
-  p.y += (dy / d) * step;
+  return { x: 1, y: 1 };
+}
+
+function triggerRaid(s: GameState) {
+  const st = STORYTELLERS[s.storyteller];
+  let count = Math.round(st.raidSize(s.day) * s.diffMult);
+  count = clamp(count, 1, 14);
+  const spot = edgeSpawn(s);
+  for (let i = 0; i < count; i++) {
+    const p = makePawn(s, { team: "raider", raider: true, x: clamp(spot.x + Math.floor(rand() * 3 - 1), 1, MAP_W - 2), y: clamp(spot.y + Math.floor(rand() * 3 - 1), 1, MAP_H - 2) });
+    p.targetObj = null; p.targetPawn = null;
+    s.pawns.push(p);
+  }
+  s.flash = 0.5;
+  s.shake = 0.55;
+  sfx.play("alarm");
+  addLog(s, `☠ RAID — ${count} pillards approchent !`, "bad");
+  const [a, b] = st.raidEvery;
+  s.nextRaidDay = s.day + a + rand() * (b - a);
+}
+
+function tryWanderer(s: GameState) {
+  const st = STORYTELLERS[s.storyteller];
+  const adults = s.pawns.filter((p) => p.team === "colony").length;
+  if (adults < 8 && s.pawns.length < POP_CAP) {
+    const c = colonyCenter(s);
+    const spot = nearestFreeNear(s, Math.round(c.x) + (rand() < 0.5 ? -9 : 9), Math.round(c.y), "colony", 5) ?? c;
+    const p = makePawn(s, { team: "colony", x: spot.x, y: spot.y });
+    s.pawns.push(p);
+    addLog(s, `${p.name}, vagabond, rejoint la colonie.`, "good");
+    for (const q of s.pawns) if (q.team === "colony" && q.id !== p.id) addMemory(q, `Accueil de ${p.name}`, 3, 2);
+    sfx.play("ui");
+  }
+  const [a, b] = st.wanderEvery;
+  s.nextWanderDay = s.day + (a + rand() * (b - a)) * s.fx.wander;
+}
+
+/* ============================ Couples & enfants ============================ */
+function isAdult(p: Pawn) { return p.age >= ADULT_AGE; }
+
+function updateFamilies(s: GameState, simMin: number) {
+  s.coupleT -= simMin;
+  if (s.coupleT <= 0) {
+    s.coupleT = 240 + rand() * 300; // ~4-9 h simulées
+    const singles = s.pawns.filter((p) => p.team === "colony" && !p.dead && isAdult(p) && p.partnerId === null && p.mood > 50);
+    for (let i = 0; i < singles.length; i++) {
+      for (let j = i + 1; j < singles.length; j++) {
+        const a = singles[i], b = singles[j];
+        if (a.sex === b.sex) continue;
+        if (dist(a.x, a.y, b.x, b.y) > 10) continue;
+        let chance = 0.25;
+        if (hasTrait(a, "charmant") || hasTrait(b, "charmant")) chance += 0.3;
+        if (rand() < chance) {
+          a.partnerId = b.id; b.partnerId = a.id;
+          addMemory(a, `Est tombé amoureux de ${b.name}`, 12, 6);
+          addMemory(b, `Est tombée amoureuse de ${a.name}`, 12, 6);
+          addLog(s, `${a.name} et ${b.name} forment un couple.`, "good");
+          sfx.play("ui");
+          return;
+        }
+      }
+    }
+  }
+
+  // grossesses (la nuit, si un lit est libre et la colonie pas trop grande)
+  if (s.hour >= 22 || s.hour < 5) {
+    if (s.pawns.length < POP_CAP) {
+      for (const p of s.pawns) {
+        if (p.team !== "colony" || p.dead || p.sex !== "F" || !isAdult(p) || p.pregnant !== null || p.partnerId === null) continue;
+        const partner = s.pawns.find((q) => q.id === p.partnerId && !q.dead);
+        if (!partner || !isAdult(partner)) continue;
+        if (dist(p.x, p.y, partner.x, partner.y) > 4) continue;
+        let chance = 0.0011 * simMin;
+        if (hasTrait(p, "fertile") || hasTrait(partner, "fertile")) chance *= 2;
+        if (p.mood < 55) chance *= 0.4;
+        if (rand() < chance) {
+          p.pregnant = PREGNANCY_DAYS;
+          addLog(s, `${p.name} attend un enfant.`, "good");
+          addMemory(p, "Attend un enfant", 10, PREGNANCY_DAYS);
+          addMemory(partner, `Attend un enfant avec ${p.name}`, 10, PREGNANCY_DAYS);
+          break;
+        }
+      }
+    }
+  }
+
+  // accouchements
+  for (const p of [...s.pawns]) {
+    if (p.pregnant === null) continue;
+    p.pregnant -= simMin / 1440;
+    if (p.pregnant <= 0) {
+      p.pregnant = null;
+      const father = s.pawns.find((q) => q.id === p.partnerId && !q.dead) ?? undefined;
+      const parents = father ? [p, father] : [p];
+      const baby = makePawn(s, {
+        team: "colony", child: true, age: 0,
+        x: p.x, y: p.y, parents,
+        sex: rand() < 0.5 ? "M" : "F",
+      });
+      const spot = nearestFreeNear(s, p.x, p.y, "colony", 2);
+      if (spot) { baby.x = baby.fx = baby.px = spot.x; baby.y = baby.fy = baby.py = spot.y; }
+      s.pawns.push(baby);
+      addMemory(p, `A donné naissance à ${baby.name}`, 16, 8);
+      if (father) addMemory(father, `Est parent de ${baby.name}`, 14, 8);
+      for (const q of s.pawns) if (q.team === "colony" && q.id !== p.id && q.id !== baby.id) addMemory(q, `Naissance du petit ${baby.name}`, 6, 4);
+      addLog(s, `${p.name} a donné naissance à ${baby.name} !`, "good");
+      particles(s, baby.fx + 0.5, baby.fy + 0.5, "#e8b6c7", 12, 2.5);
+      sfx.play("ui");
+    }
+  }
+}
+
+function agePawns(s: GameState, simMin: number) {
+  const days = simMin / 1440;
+  for (const p of [...s.pawns]) {
+    if (p.dead) continue;
+    const child = p.age < ADULT_AGE;
+    p.age += (days / YEAR_DAYS) * (child ? CHILD_AGE_MULT : 1);
+
+    // anniversaire
+    const dayOfYear = s.day % YEAR_DAYS;
+    if (Math.abs(dayOfYear - p.birthday) < days + 0.01 && s.day > 1) {
+      const yrs = Math.floor(p.age);
+      addMemory(p, `A fêté ses ${yrs} ans`, 5, 2);
+      if (yrs % 10 === 0) addLog(s, `${p.name} a ${yrs} ans.`, "info");
+    }
+
+    // passage à l'âge adulte
+    if (child && p.age >= ADULT_AGE) {
+      p.works = { haul: true, chop: true, mine: true, build: true, grow: true, forage: true, care: true, fight: true };
+      p.skills[bestSkill(p)].level += 1;
+      addLog(s, `${p.name} est devenu(e) adulte !`, "good");
+      addMemory(p, "Est entré(e) dans l'âge adulte", 8, 4);
+      sfx.play("ui");
+    }
+
+    // apprentissage des enfants
+    if (p.age < ADULT_AGE) {
+      const sk = SKILL_ORDER[(Math.floor(s.day) + p.id) % SKILL_ORDER.length];
+      p.skills[sk].xp += (s.fx.school ? 1.6 : 0.4) * days * (tMod(p, "xpMult") || 1);
+      if (p.skills[sk].xp >= xpNext(p.skills[sk].level)) {
+        p.skills[sk].xp = 0; p.skills[sk].level++;
+      }
+    }
+
+    // mort de vieillesse
+    if (p.age > 72) {
+      const risk = ((p.age - 72) / 160) * days;
+      if (rand() < risk) {
+        addLog(s, `${p.name} s'est éteint paisiblement à ${Math.floor(p.age)} ans.`, "info");
+        killPawn(s, p, "vieillesse");
+      }
+    }
+  }
+}
+
+/* ============================ Recherche ============================ */
+function updateResearch(s: GameState, simMin: number) {
+  const cur = s.research.current;
+  if (!cur) return;
+  const tech = TECHS.find((t) => t.id === cur);
+  if (!tech) return;
+  const adults = s.pawns.filter((p) => p.team === "colony" && isAdult(p) && !p.dead).length;
+  const rate = (2 + 0.7 * adults) * s.fx.research; // points par jour
+  s.research.points += rate * (simMin / 1440);
+  if (s.research.points >= tech.cost) {
+    s.research.points = 0;
+    s.research.done.push(cur);
+    s.research.current = null;
+    addLog(s, `Technologie acquise : ${tech.name} !`, "good");
+    for (const p of s.pawns) if (p.team === "colony") addMemory(p, `Nouvelle technologie : ${tech.name}`, 6, 4);
+    sfx.play("ui");
+    s.flash = 0.25;
+  }
+}
+
+export function startResearch(s: GameState, id: string): boolean {
+  const tech = TECHS.find((t) => t.id === id);
+  if (!tech || s.research.done.includes(tech.id)) return false;
+  if (tech.req && !s.research.done.includes(tech.req)) return false;
+  s.research.current = tech.id;
+  addLog(s, `Recherche lancée : ${tech.name}.`, "info");
   return true;
 }
 
-// ---------- tick principal ----------
-
-export function tick(s: GameState, dtReal: number) {
-  if (s.speed === 0 || s.gameOver) return;
-  const dtSim = Math.min(0.12, dtReal) * s.speed;
+/* ============================ Boucle principale ============================ */
+export function update(s: GameState, dtReal: number, speedIdx: number, paused: boolean) {
+  const speed = [0, 1, 2, 3][clamp(speedIdx, 0, 3)];
+  const dtSim = paused ? 0 : dtReal * speed;
+  if (dtSim <= 0) return;
   const simMin = dtSim * MINS_PER_SEC;
-  s.time += simMin;
+  s.timeMin += simMin;
+  const newDay = Math.floor(s.timeMin / 1440);
+  s.hour = (s.timeMin % 1440) / 60;
+  s.season = Math.floor((s.day % (SEASON_DAYS * 4)) / SEASON_DAYS);
+  if (newDay > s.day) {
+    s.day = newDay;
+    s.year = Math.floor(s.day / YEAR_DAYS) + 1;
+    s.season = Math.floor((s.day % (SEASON_DAYS * 4)) / SEASON_DAYS);
+    const prevSeason = Math.floor(((s.day - 1) % (SEASON_DAYS * 4)) / SEASON_DAYS);
+    if (s.season !== prevSeason) addLog(s, `${["Printemps", "Été", "Automne", "Hiver"][s.season]} commence.`, "info");
+  }
 
-  s.deathGloom = Math.max(0, s.deathGloom - simMin * 0.00016);
-  s.euphoria = Math.max(0, s.euphoria - simMin * 0.00012);
+  s.shake = Math.max(0, s.shake - dtSim * 1.6);
+  s.flash = Math.max(0, s.flash - dtSim * 0.8);
 
-  // cultures et repousses
-  const season = seasonOf(dayOf(s));
+  agePawns(s, simMin);
+  updateFamilies(s, simMin);
+  updateResearch(s, simMin);
+
+  for (const p of [...s.pawns]) {
+    if (p.dead) continue;
+    if (p.team === "colony") updateColonist(s, p, dtSim, simMin);
+    else updateRaider(s, p, dtSim, simMin);
+  }
+
+  updateTurrets(s, dtSim);
+
+  // cultures
   for (const o of s.objects.values()) {
-    if (o.kind === "plot" && !o.bp && o.plotState === 1) {
-      o.growth = (o.growth ?? 0) + (simMin / 1440 / 2.2) * season.mult;
+    if ((o.kind === "plot" || o.kind === "greenhouse") && !o.bp && o.plotState === 1) {
+      let g = 0.0024 * simMin * (1 + s.fx.agri);
+      if (o.kind === "greenhouse") g *= 1.5;
+      else if (s.season === 3) g = 0;
+      else if (s.season === 1) g *= 1.2;
+      o.growth = (o.growth ?? 0) + g;
       if (o.growth >= 1) { o.plotState = 2; o.growth = 1; }
     }
-    if ((o.kind === "bush" || o.kind === "flower") && !o.hasBerries) {
-      o.regrow = (o.regrow ?? 0) - simMin;
-      if (o.regrow <= 0) o.hasBerries = true;
+    if (o.kind === "bush" && !o.hasBerries) {
+      o.timer = (o.timer ?? 0) + simMin;
+      if (o.timer > 4320) { o.hasBerries = true; o.timer = 0; }
     }
-    if (o.kind === "turret" && !o.bp) {
-      o.cd = (o.cd ?? 0) - dtSim;
-      let target: Pawn | null = null, bd = 56.25; // 7.5²
-      for (const q of s.pawns) if (q.team === "raider") {
-        const d = (q.x - o.x - 0.5) ** 2 + (q.y - o.y - 0.5) ** 2;
-        if (d < bd) { bd = d; target = q; }
-      }
-      if (target) {
-        const ta = Math.atan2(target.y - o.y - 0.5, target.x - o.x - 0.5);
-        o.angle = ta;
-        if ((o.cd ?? 0) <= 0) {
-          o.cd = 1.4;
-          s.projectiles.push({ x: o.x + 0.5, y: o.y + 0.5, targetId: target.id, cd: 0 });
-          s.events.push("shot");
-        }
+    if (o.kind === "flower" && !o.hasBerries) {
+      o.timer = (o.timer ?? 0) + simMin;
+      if (o.timer > 5760) { o.hasBerries = true; o.timer = 0; }
+    }
+    if (o.kind === "corpse") {
+      o.timer = (o.timer ?? 0) - simMin / 1440;
+      if (o.timer <= 0) {
+        addLog(s, `Le corps de ${o.corpseName ?? "l'inconnu"} s'est décomposé sans sépulture…`, "bad");
+        for (const q of s.pawns) if (q.team === "colony") addMemory(q, "Un mort sans sépulture", -8, 4);
+        removeObject(s, o.id);
       }
     }
   }
 
-  // pièges
-  for (const p of [...s.pawns]) {
-    if (p.team !== "raider") continue;
-    const id = s.tileObj.get(key(Math.floor(p.x), Math.floor(p.y)));
-    if (id != null) {
-      const o = s.objects.get(id);
-      if (o && o.kind === "trap" && !o.bp) {
-        damagePawn(s, p, 48);
-        s.events.push("trap");
-        addLog(s, `${p.name} déclenche un piège à pointes !`, "good");
-        removeObj(s, o.id);
-      }
-    }
+  // particules
+  for (let i = s.particles.length - 1; i >= 0; i--) {
+    const pt = s.particles[i];
+    pt.life += dtSim;
+    if (pt.life > pt.maxLife) { s.particles.splice(i, 1); continue; }
+    pt.x += pt.vx * dtSim; pt.y += pt.vy * dtSim;
+    pt.vy += 6 * dtSim;
   }
 
-  // pions
-  for (const p of [...s.pawns]) {
-    if (!s.pawns.includes(p)) continue;
-    if (p.team === "colony") updateColonist(s, p, dtSim, simMin);
-    else updateRaider(s, p, dtSim);
-  }
-
-  // projectiles
-  for (const pr of [...s.projectiles]) {
-    const t = s.pawns.find((q) => q.id === pr.targetId);
-    if (!t) { s.projectiles.splice(s.projectiles.indexOf(pr), 1); continue; }
-    const dx = t.x - pr.x, dy = t.y - pr.y;
-    const d = Math.hypot(dx, dy);
-    const step = 16 * dtSim;
-    if (d <= step + 0.25) {
-      damagePawn(s, t, 8 + rand() * 4);
-      s.events.push("hit");
-      s.projectiles.splice(s.projectiles.indexOf(pr), 1);
-    } else {
-      pr.x += (dx / d) * step;
-      pr.y += (dy / d) * step;
-    }
-  }
-
-  // raid
-  if (!s.raidActive && s.time >= s.nextRaidAt && dayOf(s) >= 2) spawnRaid(s);
-  if (s.raidActive && raiders(s).length === 0) {
-    s.raidActive = false;
-    s.euphoria = Math.min(0.25, s.euphoria + 0.12);
-    addLog(s, "Le raid est repoussé. La colonie panse ses plaies.", "good");
-    scheduleNextRaid(s);
-  }
-
-  // vagabonds
-  if (s.time >= s.nextJoinAt) {
-    s.nextJoinAt = s.time + days(s.storyteller === 2 ? 3.5 + rand() * 2.5 : 6.5 + rand() * 4);
-    if (colonists(s).length < 10) {
-      let spot: { x: number; y: number } | null = null;
-      for (let i = 0; i < 60 && !spot; i++) {
-        const side = Math.floor(rand() * 4);
-        const x = side === 0 ? 0 : side === 1 ? MAP_W - 1 : Math.floor(rand() * MAP_W);
-        const y = side === 2 ? 0 : side === 3 ? MAP_H - 1 : Math.floor(rand() * MAP_H);
-        if (!tileBlocked(s, x, y, "colony")) spot = { x, y };
-      }
-      if (spot) {
-        const np = makePawn(s, "colony", spot.x, spot.y);
-        s.pawns.push(np);
-        s.events.push("join");
-        addLog(s, `${np.name}, vagabond·e, rejoint la colonie !`, "good");
-      }
-    }
-  }
+  // raids & vagabonds
+  if (s.day >= s.nextRaidDay) triggerRaid(s);
+  if (s.day >= s.nextWanderDay) tryWanderer(s);
 
   // richesse
-  s.wealthT -= dtReal;
-  if (s.wealthT <= 0) { s.wealthT = 1; s.wealth = wealthOf(s); }
+  s.wealth = Math.floor(
+    s.resources.wood * 1 + s.resources.food * 2 + s.resources.rock * 1.5 + s.resources.steel * 5 +
+    s.pawns.filter((p) => p.team === "colony").length * 40 + s.objects.size * 2 + s.research.done.length * 60
+  );
+}
 
-  // fin de partie
-  if (colonists(s).length === 0 && !s.gameOver) {
-    s.gameOver = { day: dayOf(s), wealth: s.wealth, kills: s.kills };
-    s.speed = 0;
-    addLog(s, "Tous les colons ont péri. L'histoire s'achève.", "bad");
+/* ============================ Actions joueur ============================ */
+export function toggleSound(): boolean {
+  sfx.muted = !sfx.muted;
+  return !sfx.muted;
+}
+
+export function techUnlocked(s: GameState, tech: string): boolean {
+  return tech === "innate" || s.research.done.includes(tech as TechId);
+}
+
+export function buildAt(s: GameState, defId: string, x: number, y: number): "ok" | string {
+  const def = BUILD_DEFS[defId];
+  if (!def) return "Construction inconnue";
+  if (!inMap(x, y)) return "Hors carte";
+  if (!techUnlocked(s, def.tech)) return "Technologie manquante";
+  if (!terrainWalkable(s.terrain[idx(x, y)])) return "Terrain impossible";
+  const existing = s.tileObj.get(`${x},${y}`);
+  if (existing !== undefined) {
+    const o = s.objects.get(existing);
+    if (!o) s.tileObj.delete(`${x},${y}`);
+    else if (def.paint) return "Case occupée";
+    else return "Case occupée";
+  }
+  for (const [r, n] of Object.entries(def.cost)) {
+    if (s.resources[r as Res] < (n ?? 0)) return `${RES_INFO[r as Res].label} insuffisant`;
+  }
+  for (const [r, n] of Object.entries(def.cost)) s.resources[r as Res] -= n ?? 0;
+  makeObj(s, def.id, x, y, {
+    hp: 1, maxHp: def.hp,
+    bp: { def: defId, work: 0, workMax: 2 + Math.min(8, Object.values(def.cost).reduce((a, b) => a + (b ?? 0), 0) * 0.5) },
+  });
+  return "ok";
+}
+
+export function demolish(s: GameState, x: number, y: number): boolean {
+  const id = s.tileObj.get(`${x},${y}`);
+  if (id === undefined) return false;
+  const o = s.objects.get(id);
+  if (!o) return false;
+  if (o.kind === "tree" || o.kind === "rock" || o.kind === "steel" || o.kind === "bush" || o.kind === "flower" || o.kind === "item" || o.kind === "corpse") return false;
+  const def = BUILD_DEFS[o.kind];
+  if (def) {
+    for (const [r, n] of Object.entries(def.cost)) s.resources[r as Res] += Math.floor((n ?? 0) / 2);
+    if (o.kind === "zone") s.stockpile.delete(`${x},${y}`);
+    if (o.sleepers) for (const p of s.pawns) if (p.job?.type === "sleep" && p.job.bedId === o.id) { p.job = null; p.path = null; }
+  }
+  removeObject(s, id);
+  particles(s, x + 0.5, y + 0.5, "#8a8f96", 6, 2);
+  return true;
+}
+
+export function cancelAt(s: GameState, x: number, y: number): boolean {
+  const id = s.tileObj.get(`${x},${y}`);
+  if (id === undefined) return false;
+  const o = s.objects.get(id);
+  if (!o || !o.bp) return false;
+  const def = BUILD_DEFS[o.bp.def];
+  for (const [r, n] of Object.entries(def.cost)) s.resources[r as Res] += n ?? 0;
+  removeObject(s, id);
+  return true;
+}
+
+export function baseLabel(s: GameState, o: GObj): string {
+  switch (o.kind) {
+    case "tree": return "Arbre";
+    case "rock": return "Roche";
+    case "steel": return "Ferraille";
+    case "bush": return o.hasBerries ? "Buisson (baies)" : "Buisson (vide)";
+    case "flower": return o.hasBerries ? "Fleurs médicinales" : "Fleurs (repaussent)";
+    case "item": return `${o.amount} ${RES_INFO[(o.res ?? "wood") as Res].label.toLowerCase()}`;
+    case "plot":
+      return o.plotState === 2 ? "Parcelle mûre" : o.plotState === 1 ? `Parcelle (${Math.floor((o.growth ?? 0) * 100)} %)` : "Parcelle à semer";
+    case "corpse": return `Corps de ${o.corpseName ?? "?"}`;
+    default: {
+      const def = BUILD_DEFS[o.kind];
+      if (!def) return "Objet";
+      if (o.kind === "grave") return o.occupied ? `Tombe de ${o.occupied}` : "Tombe libre";
+      return def.name;
+    }
   }
 }
 
-export function wealthOf(s: GameState): number {
-  let w = 0;
-  for (const r in s.resources) w += s.resources[r as Res] * RES_INFO[r as Res].value;
-  for (const o of s.objects.values()) {
-    if (o.bp) continue;
-    const cost = BUILD_DEFS[o.kind as BuildKind]?.cost;
-    if (cost) for (const r in cost) w += (cost[r as Res] ?? 0) * RES_INFO[r as Res].value * 0.8;
+export function tileInfo(s: GameState, x: number, y: number): { terrain: string; obj: string | null; lines: string[] } {
+  const t = s.terrain[idx(x, y)];
+  const lines: string[] = [];
+  const oid = s.tileObj.get(`${x},${y}`);
+  const o = oid !== undefined ? s.objects.get(oid) : undefined;
+  let objName: string | null = null;
+  if (o) {
+    objName = o.bp ? `Chantier : ${BUILD_DEFS[o.bp.def]?.name ?? "?"} (${Math.floor((o.bp.work / o.bp.workMax) * 100)} %)` : baseLabel(s, o);
+    if (o.bp) lines.push(`${Math.floor(o.bp.work)}/${Math.floor(o.bp.workMax)} travail`);
+    else if (o.maxHp > 1 && o.hp < o.maxHp) lines.push(`${Math.ceil(o.hp)}/${o.maxHp} PV`);
+    if (o.kind === "grave" && o.occupied) lines.push("Repose en paix");
   }
-  w += colonists(s).length * 150;
-  return Math.round(w);
-}
-
-export function getPawn(s: GameState, id: number): Pawn | null {
-  return s.pawns.find((p) => p.id === id) ?? null;
+  if (s.stockpile.has(`${x},${y}`) && (!o || o.kind === "zone")) lines.push("Zone de stockage");
+  return { terrain: ["Herbe", "Terre", "Sable", "Eau", "Roche"][t] ?? "?", obj: objName, lines };
 }
 
 export function randomColonyName(): string {

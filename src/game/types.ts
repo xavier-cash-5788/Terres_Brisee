@@ -1,219 +1,275 @@
+export const MAP_W = 512;
+export const MAP_H = 512;
 export const TILE = 32;
-export const MAP_W = 64;
-export const MAP_H = 44;
-export const MINS_PER_SEC = 18; // minutes de jeu par seconde réelle à vitesse 1 (1 jour ≈ 80 s)
+
+/** minutes simulées par seconde réelle (×1). 1 journée = 4 min réelles. */
+export const MINS_PER_SEC = 6;
+export const SPEEDS = [0, 1, 2, 3];
+
+/** 1 saison = 12 jours, 1 année (calendrier & âge adulte) = 48 jours. */
+export const YEAR_DAYS = 48;
+export const SEASON_DAYS = 12;
+/** Les enfants grandissent 16× plus vite (adulte à 16 ans ≈ 48 jours). */
+export const CHILD_AGE_MULT = 16;
+export const ADULT_AGE = 16;
+export const PREGNANCY_DAYS = 12;
+export const POP_CAP = 16;
+
+export const SEASONS = ["Printemps", "Été", "Automne", "Hiver"];
 
 export const T = { GRASS: 0, DIRT: 1, SAND: 2, WATER: 3, ROCK: 4 } as const;
+export const TERRAIN_NAMES = ["Herbe", "Terre", "Sable", "Eau", "Roche"];
 
-export type Res = "wood" | "stone" | "food" | "steel" | "herbs";
-export const RES_ORDER: Res[] = ["wood", "stone", "food", "steel", "herbs"];
-export const RES_INFO: Record<Res, { label: string; color: string; value: number }> = {
-  wood: { label: "Bois", color: "#c98d4e", value: 1 },
-  stone: { label: "Pierre", color: "#a8adb3", value: 1 },
-  food: { label: "Nourriture", color: "#e3b64f", value: 2 },
-  steel: { label: "Acier", color: "#8fb3c9", value: 5 },
-  herbs: { label: "Herbes", color: "#9ab465", value: 3 },
+export type Res = "wood" | "food" | "rock" | "steel";
+export const RES_ORDER: Res[] = ["wood", "food", "rock", "steel"];
+export const RES_INFO: Record<Res, { label: string; color: string; desc: string }> = {
+  wood: { label: "Bois", color: "#b98542", desc: "Bois" },
+  food: { label: "Repas", color: "#d98f4e", desc: "Repas" },
+  rock: { label: "Pierre", color: "#9aa0a8", desc: "Pierre" },
+  steel: { label: "Acier", color: "#aebfd0", desc: "Acier" },
 };
 
 export type ObjKind =
   | "tree" | "rock" | "steel" | "bush" | "flower"
-  | "wall" | "door" | "floor" | "bed" | "campfire" | "torch"
-  | "plot" | "trap" | "turret" | "item";
+  | "wall" | "stoneWall" | "steelWall" | "door" | "steelDoor"
+  | "campfire" | "kitchen" | "turret" | "trap" | "trapIED"
+  | "item" | "plot" | "greenhouse" | "zone" | "floorWood" | "stoneFloor"
+  | "bed" | "bedroll" | "bigBed" | "hospital" | "grave" | "corpse"
+  | "chair" | "recTable" | "well" | "workbench" | "forge"
+  | "school" | "windmill" | "monument" | "lighthouse" | "torch" | "lamp";
 
-export type BuildKind =
-  | "zone" | "wall" | "door" | "floor" | "bed"
-  | "campfire" | "torch" | "plot" | "trap" | "turret";
-
-export interface BuildDef {
-  label: string;
-  desc: string;
-  cost: Partial<Record<Res, number>>;
-  hp: number;
-  block: boolean;
-  paint: boolean;
-  cat: "ordres" | "structures" | "mobilier" | "production" | "defense";
-  work: number; // secondes de travail de construction
-}
-
-export const BUILD_DEFS: Record<BuildKind, BuildDef> = {
-  zone: { label: "Zone de stockage", desc: "Les ressources récoltées y sont entreposées.", cost: {}, hp: 0, block: false, paint: true, cat: "ordres", work: 0 },
-  wall: { label: "Mur", desc: "Bloque le passage. Solide rempart de pierre.", cost: { stone: 5 }, hp: 130, block: true, paint: true, cat: "structures", work: 3 },
-  door: { label: "Porte", desc: "Vos colons passent, les assaillants doivent la défoncer.", cost: { wood: 6 }, hp: 90, block: true, paint: false, cat: "structures", work: 2.5 },
-  floor: { label: "Plancher", desc: "Un sol propre qui remonte légèrement le moral.", cost: { wood: 2 }, hp: 40, block: false, paint: true, cat: "structures", work: 1 },
-  bed: { label: "Lit", desc: "Un colon fatigué y dort et s'y soigne. Mieux que le sol.", cost: { wood: 12 }, hp: 60, block: false, paint: false, cat: "mobilier", work: 4 },
-  campfire: { label: "Feu de camp", desc: "Éclaire la nuit, réchauffe les cœurs alentour.", cost: { wood: 10 }, hp: 50, block: true, paint: false, cat: "mobilier", work: 2 },
-  torch: { label: "Torche", desc: "Une petite lumière pour repousser l'obscurité.", cost: { wood: 2 }, hp: 25, block: false, paint: false, cat: "mobilier", work: 0.8 },
-  plot: { label: "Parcelle agricole", desc: "Semez des pommes de terre. Récoltez après ~2 jours.", cost: {}, hp: 10, block: false, paint: true, cat: "production", work: 1.2 },
-  trap: { label: "Piège à pointes", desc: "Blesse grièvement le premier ennemi qui marche dessus.", cost: { wood: 8 }, hp: 40, block: false, paint: false, cat: "defense", work: 1.5 },
-  turret: { label: "Tourelle", desc: "Tire automatiquement sur les assaillants à portée.", cost: { steel: 30, stone: 10 }, hp: 120, block: true, paint: false, cat: "defense", work: 6 },
-};
-
-export type WorkKey = "haul" | "wood" | "mine" | "build" | "farm" | "forage" | "heal" | "fight";
-export const WORK_ORDER: WorkKey[] = ["haul", "wood", "mine", "build", "farm", "forage", "heal", "fight"];
-export const WORK_INFO: Record<WorkKey, { label: string; short: string; color: string }> = {
-  haul: { label: "Transport", short: "TR", color: "#c98d4e" },
-  wood: { label: "Bûcheron", short: "BU", color: "#9ab465" },
-  mine: { label: "Minage", short: "MI", color: "#a8adb3" },
-  build: { label: "Construction", short: "CO", color: "#e09f3e" },
-  farm: { label: "Agriculture", short: "AG", color: "#7a9849" },
-  forage: { label: "Cueillette", short: "CU", color: "#e3b64f" },
-  heal: { label: "Soins", short: "SO", color: "#cf6f9f" },
-  fight: { label: "Combat", short: "CB", color: "#cf4f3f" },
-};
+export type ResLike = Res | "flower";
 
 export interface GObj {
-  id: number;
-  kind: ObjKind;
-  x: number;
-  y: number;
-  hp: number;
-  maxHp: number;
-  maxWork: number;
-  bp?: { of: ObjKind; progress: number; total: number; cost: Partial<Record<Res, number>> };
-  plotState?: 0 | 1 | 2; // vide / semé / mûr
-  growth?: number;
-  hasBerries?: boolean;
-  regrow?: number; // minutes avant repousse
-  triggered?: boolean;
-  cd?: number;
-  angle?: number;
-  res?: Res;
-  amount?: number;
+  id: number; kind: ObjKind; x: number; y: number; hp: number; maxHp: number;
+  amount?: number; res?: ResLike;
+  bp?: { def: string; work: number; workMax: number };
+  plotState?: 0 | 1 | 2; growth?: number; seedDay?: number;
+  cooldown?: number; angle?: number; hasBerries?: boolean;
+  occupied?: string; sleepers?: number[];
+  timer?: number; corpseName?: string; corpseTeam?: string;
 }
+
+export type SkillKey = "construction" | "agriculture" | "minage" | "cuisine" | "soins" | "combat";
+export const SKILL_ORDER: SkillKey[] = ["construction", "agriculture", "minage", "cuisine", "soins", "combat"];
+
+export type WorkKey = "haul" | "chop" | "mine" | "build" | "grow" | "forage" | "care" | "fight";
+export const WORK_ORDER: WorkKey[] = ["haul", "chop", "mine", "build", "grow", "forage", "care", "fight"];
+export const WORK_INFO: Record<WorkKey, { label: string; color: string }> = {
+  haul: { label: "Transport", color: "#c9b37e" },
+  chop: { label: "Bûcheron", color: "#8fb565" },
+  mine: { label: "Minage", color: "#a8adb5" },
+  build: { label: "Construction", color: "#d9973b" },
+  grow: { label: "Agriculture", color: "#a3c162" },
+  forage: { label: "Cueillette", color: "#c4a24e" },
+  care: { label: "Soins", color: "#d97b6c" },
+  fight: { label: "Combat", color: "#d95d4a" },
+};
+
+/* ===================== ADN / TRAITS ===================== */
+export interface TraitMods {
+  speed?: number; hp?: number; xpMult?: number; mood?: number; dmg?: number;
+  nightOwl?: boolean; workSpeed?: number; fertility?: boolean; memoryScale?: number; charm?: boolean;
+}
+export interface TraitDef { id: string; label: string; desc: string; mods: TraitMods; opposite?: string }
+export const TRAITS: Record<string, TraitDef> = {
+  robuste: { id: "robuste", label: "Robuste", desc: "+30 PV, +2 dégâts", mods: { hp: 30, dmg: 2 }, opposite: "fragile" },
+  fragile: { id: "fragile", label: "Fragile", desc: "−20 PV", mods: { hp: -20 }, opposite: "robuste" },
+  rapide: { id: "rapide", label: "Rapide", desc: "+0,5 vitesse", mods: { speed: 0.5 }, opposite: "lent" },
+  lent: { id: "lent", label: "Lent", desc: "−0,4 vitesse", mods: { speed: -0.4 }, opposite: "rapide" },
+  vif: { id: "vif", label: "Esprit vif", desc: "+40 % d'expérience", mods: { xpMult: 1.4 }, opposite: "tardif" },
+  tardif: { id: "tardif", label: "Tardif", desc: "−30 % d'expérience", mods: { xpMult: 0.7 }, opposite: "vif" },
+  optimiste: { id: "optimiste", label: "Optimiste", desc: "+8 moral", mods: { mood: 8 }, opposite: "pessimiste" },
+  pessimiste: { id: "pessimiste", label: "Pessimiste", desc: "−8 moral", mods: { mood: -8 }, opposite: "optimiste" },
+  nerveux: { id: "nerveux", label: "Nerveux", desc: "Souvenirs ×1,4", mods: { memoryScale: 1.4 }, opposite: "paisible" },
+  paisible: { id: "paisible", label: "Paisible", desc: "Souvenirs ×0,7", mods: { memoryScale: 0.7 }, opposite: "nerveux" },
+  travailleur: { id: "travailleur", label: "Travailleur", desc: "+20 % vitesse de travail", mods: { workSpeed: 1.2 }, opposite: "paresseux" },
+  paresseux: { id: "paresseux", label: "Paresseux", desc: "−20 % vitesse de travail", mods: { workSpeed: 0.8 }, opposite: "travailleur" },
+  noctambule: { id: "noctambule", label: "Noctambule", desc: "Se fatigue deux fois moins la nuit", mods: { nightOwl: true } },
+  fertile: { id: "fertile", label: "Fertile", desc: "Grossesses deux fois plus probables", mods: { fertility: true } },
+  bagarreur: { id: "bagarreur", label: "Bagarreur", desc: "+4 dégâts au combat", mods: { dmg: 4 } },
+  charmant: { id: "charmant", label: "Charmant", desc: "Trouve l'amour plus vite", mods: { charm: true } },
+};
+export const TRAIT_IDS = Object.keys(TRAITS);
+
+/* ===================== MÉMOIRE & PERSONNALITÉ ===================== */
+export interface Memory { text: string; mood: number; age: number; dur: number }
+export type Temperament = "calme" | "fougueux" | "mélancolique" | "enjoué";
+export const TEMPERAMENTS: Record<Temperament, string> = {
+  calme: "Calme — encaisse bien les drames",
+  fougueux: "Fougueux — réagit fort, bon combattant",
+  mélancolique: "Mélancolique — moral fragile",
+  enjoué: "Enjoué — remonte vite le moral",
+};
 
 export type Job =
-  | { type: "sleep"; bedId: number | null }
-  | { type: "eat" }
   | { type: "work"; objId: number }
   | { type: "haul"; objId: number }
+  | { type: "eat" }
+  | { type: "sleep"; bedId: number | null }
   | { type: "fight"; targetId: number }
-  | { type: "wander"; tx: number; ty: number }
-  | { type: "heal"; targetId: number };
-
-export type SkillKey = "construction" | "agriculture" | "minage" | "combat" | "soins";
-export const SKILL_ORDER: SkillKey[] = ["construction", "agriculture", "minage", "combat", "soins"];
+  | { type: "wander" }
+  | { type: "recreation"; seatId: number | null }
+  | { type: "bury"; corpseId: number; graveId: number }
+  | { type: "tend"; pawnId: number };
 
 export interface Pawn {
-  id: number;
-  name: string;
+  id: number; name: string; sex: "M" | "F";
+  x: number; y: number; fx: number; fy: number; px: number; py: number;
   team: "colony" | "raider";
-  color: string;
-  skin: string;
-  x: number;
-  y: number;
-  hp: number;
-  maxHp: number;
-  needs: { energy: number; food: number; joy: number };
+  hp: number; maxHp: number;
+  needs: { energy: number; food: number; recreation: number };
   mood: number;
-  xp: Record<SkillKey, number>;
+  personality: { baseMood: number; temperament: Temperament };
+  traits: string[];
+  memories: Memory[];
+  age: number; birthday: number;
+  partnerId: number | null; pregnant: number | null; parentIds: number[];
+  skills: Record<SkillKey, { xp: number; level: number }>;
   works: Record<WorkKey, boolean>;
-  job: Job | null;
-  path: { x: number; y: number }[] | null;
-  carry: { res: Res; amount: number } | null;
-  attackCd: number;
-  workT: number;
-  repT: number;
-  retargetT: number;
-  refuseT: number;
-  bedId: number | null;
-  targetId: number | null;
-  targetObj: number | null;
-  sndT: number;
-  stateLabel: string;
+  job: Job | null; path: { x: number; y: number }[] | null; pi: number;
+  targetObj?: number | null; targetPawn?: number | null;
+  carrying?: { kind: "res" | "corpse"; res?: Res; amount?: number; corpseId?: number };
+  carry: { res: ResLike; amount: number } | null;
+  workT: number; atkCd: number; repT: number; repick: number;
+  stateLabel: string; seed: number; walk: number;
+  dead?: boolean;
 }
 
-export interface Projectile {
-  x: number; y: number;
-  targetId: number;
-  cd: number;
+/* ===================== CONSTRUCTIONS ===================== */
+export type TechId = "innate" | "pierre" | "forge" | "meca" | "erudition" | "or";
+export type BuildCat = "structures" | "defense" | "vie" | "production" | "merveilles";
+
+export interface BuildDef {
+  id: ObjKind; name: string; short: string; cat: BuildCat; tech: TechId;
+  cost: Partial<Record<Res, number>>; hp: number; desc: string;
+  block?: 0 | 1 | 2; light?: number; paint?: boolean;
 }
 
-export interface LogEntry {
-  id: number;
-  day: number;
-  time: string;
-  text: string;
-  kind: "info" | "good" | "bad" | "raid";
-}
+export const BUILD_DEFS: Record<string, BuildDef> = {
+  zone: { id: "zone", name: "Zone de stockage", short: "Stock", cat: "structures", tech: "innate", cost: {}, hp: 1, desc: "Les colons y entreposent les ressources. À tracer près du camp !", block: 0, paint: true },
+  floorWood: { id: "floorWood", name: "Plancher", short: "Plancher", cat: "structures", tech: "innate", cost: { wood: 1 }, hp: 40, desc: "+15 % vitesse de déplacement sur la case.", block: 0, paint: true },
+  wall: { id: "wall", name: "Mur de bois", short: "Mur bois", cat: "structures", tech: "innate", cost: { wood: 4 }, hp: 80, desc: "Bloque les assaillants.", block: 1, paint: true },
+  stoneWall: { id: "stoneWall", name: "Mur de pierre", short: "Mur pierre", cat: "structures", tech: "pierre", cost: { wood: 1, rock: 4 }, hp: 200, desc: "Solide rempart de pierre.", block: 1, paint: true },
+  steelWall: { id: "steelWall", name: "Mur d'acier", short: "Mur acier", cat: "structures", tech: "forge", cost: { steel: 5 }, hp: 360, desc: "Quasi indestructible.", block: 1, paint: true },
+  door: { id: "door", name: "Porte", short: "Porte", cat: "structures", tech: "innate", cost: { wood: 3 }, hp: 60, desc: "Vos colons passent, les raiders frappent.", block: 2, paint: true },
+  steelDoor: { id: "steelDoor", name: "Porte blindée", short: "P. blindée", cat: "structures", tech: "forge", cost: { steel: 4 }, hp: 260, desc: "Porte renforcée d'acier.", block: 2, paint: true },
 
-export interface GameState {
-  time: number; // minutes
-  speed: number; // 0..3
-  storyteller: number;
-  difficulty: number;
-  colonyName: string;
-  seed: number;
-  terrain: Uint8Array;
-  noise: Float32Array;
-  block: Uint8Array; // 0 libre, 1 bloquant, 2 porte
-  objects: Map<number, GObj>;
-  tileObj: Map<string, number>;
-  nextId: number;
-  stockpile: Set<string>;
-  pawns: Pawn[];
-  projectiles: Projectile[];
-  resources: Record<Res, number>;
-  reserved: Map<number, number>; // objId -> pawnId
-  log: LogEntry[];
-  logId: number;
-  events: string[]; // file de sons
-  raidActive: boolean;
-  nextRaidAt: number;
-  nextJoinAt: number;
-  kills: number;
-  wealth: number;
-  spawn: { x: number; y: number };
-  deathGloom: number;
-  euphoria: number;
-  wealthT: number;
-  gameOver: null | { day: number; wealth: number; kills: number };
-}
+  trap: { id: "trap", name: "Piège à pointes", short: "Piège", cat: "defense", tech: "innate", cost: { wood: 2 }, hp: 20, desc: "30 dégâts au premier qui marche dessus.", block: 0, paint: true },
+  trapIED: { id: "trapIED", name: "Piège explosif", short: "Explosif", cat: "defense", tech: "meca", cost: { steel: 2, wood: 1 }, hp: 20, desc: "75 dégâts. Une détonation qui calme.", block: 0, paint: true },
+  turret: { id: "turret", name: "Tourelle", short: "Tourelle", cat: "defense", tech: "meca", cost: { steel: 4 }, hp: 120, desc: "Tire seule sur les assaillants à 8 cases.", block: 1 },
 
-export const STORYTELLERS = [
+  bedroll: { id: "bedroll", name: "Sac de couchage", short: "Sac", cat: "vie", tech: "innate", cost: { wood: 2 }, hp: 30, desc: "Sommeil rustique (repos ×0,8).", block: 0 },
+  bed: { id: "bed", name: "Lit", short: "Lit", cat: "vie", tech: "innate", cost: { wood: 6 }, hp: 50, desc: "Un vrai sommeil réparateur.", block: 0 },
+  bigBed: { id: "bigBed", name: "Grand lit", short: "Grand lit", cat: "vie", tech: "meca", cost: { wood: 12 }, hp: 70, desc: "Deux places. Pour les couples.", block: 0 },
+  hospital: { id: "hospital", name: "Lit médicalisé", short: "Hôpital", cat: "vie", tech: "erudition", cost: { wood: 6, steel: 3 }, hp: 60, desc: "Guérison ×2 et soins actifs des blessés.", block: 0 },
+  grave: { id: "grave", name: "Tombe", short: "Tombe", cat: "vie", tech: "innate", cost: { rock: 2 }, hp: 40, desc: "Enterrer les morts apaise les vivants.", block: 0, paint: true },
+  campfire: { id: "campfire", name: "Feu de camp", short: "Feu", cat: "vie", tech: "innate", cost: { rock: 5 }, hp: 40, desc: "Cuisine les repas, réchauffe les cœurs.", block: 1, light: 5 },
+  torch: { id: "torch", name: "Torche", short: "Torche", cat: "vie", tech: "innate", cost: { wood: 1 }, hp: 15, desc: "Éclaire la nuit.", block: 0, light: 3.5, paint: true },
+  lamp: { id: "lamp", name: "Lampe à huile", short: "Lampe", cat: "vie", tech: "forge", cost: { wood: 2, steel: 1 }, hp: 25, desc: "Lumière chaude et large.", block: 0, light: 7, paint: true },
+  chair: { id: "chair", name: "Chaise", short: "Chaise", cat: "vie", tech: "innate", cost: { wood: 2 }, hp: 30, desc: "Pour se détendre le soir.", block: 0 },
+  recTable: { id: "recTable", name: "Table de jeu", short: "Jeux", cat: "vie", tech: "erudition", cost: { wood: 8 }, hp: 45, desc: "Détente puissante autour d'une partie.", block: 0 },
+
+  plot: { id: "plot", name: "Parcelle agricole", short: "Parcelle", cat: "production", tech: "innate", cost: { wood: 1 }, hp: 10, desc: "Semez au printemps, récoltez à l'automne (4 repas).", block: 0, paint: true },
+  greenhouse: { id: "greenhouse", name: "Serre", short: "Serre", cat: "production", tech: "erudition", cost: { wood: 6, steel: 2 }, hp: 60, desc: "Cultive par tous les temps, 50 % plus vite.", block: 1 },
+  kitchen: { id: "kitchen", name: "Cuisine", short: "Cuisine", cat: "production", tech: "meca", cost: { wood: 6, rock: 6 }, hp: 70, desc: "Cuisine deux fois plus vite qu'un feu de camp.", block: 1, light: 6 },
+  well: { id: "well", name: "Puits", short: "Puits", cat: "production", tech: "pierre", cost: { rock: 6 }, hp: 80, desc: "+8 % vitesse agricole (max +24 %).", block: 1 },
+  workbench: { id: "workbench", name: "Atelier", short: "Atelier", cat: "production", tech: "forge", cost: { wood: 8 }, hp: 70, desc: "+8 % vitesse de construction (max +24 %).", block: 1 },
+  forge: { id: "forge", name: "Forge", short: "Forge", cat: "production", tech: "forge", cost: { rock: 8, steel: 2 }, hp: 90, desc: "+8 % vitesse de minage (max +24 %).", block: 1, light: 3 },
+  school: { id: "school", name: "École", short: "École", cat: "production", tech: "erudition", cost: { wood: 10 }, hp: 70, desc: "Les enfants apprennent vite ; recherche ×2.", block: 1 },
+  windmill: { id: "windmill", name: "Éolienne", short: "Éolienne", cat: "production", tech: "or", cost: { wood: 8, steel: 4 }, hp: 100, desc: "+6 % vitesse de travail globale (max +18 %).", block: 1 },
+
+  monument: { id: "monument", name: "Monolithe", short: "Monolithe", cat: "merveilles", tech: "or", cost: { rock: 12 }, hp: 200, desc: "+4 moral pour toute la colonie.", block: 1 },
+  lighthouse: { id: "lighthouse", name: "Phare", short: "Phare", cat: "merveilles", tech: "or", cost: { rock: 8, steel: 2 }, hp: 150, desc: "Attire davantage de vagabonds.", block: 1, light: 10 },
+};
+
+export const BUILD_ORDER = Object.keys(BUILD_DEFS);
+export const CAT_LABELS: Record<BuildCat, string> = {
+  structures: "Structures", defense: "Défense", vie: "Vie & confort",
+  production: "Production", merveilles: "Merveilles",
+};
+
+/* ===================== TECHNOLOGIES ===================== */
+export interface TechDef { id: TechId; name: string; cost: number; req: TechId | null; desc: string; unlocks: string[] }
+export const TECHS: TechDef[] = [
+  { id: "pierre", name: "Taille de pierre", cost: 30, req: null, desc: "La pierre taillée élève des murs qui défient le temps.", unlocks: ["stoneWall", "well"] },
+  { id: "forge", name: "Forge", cost: 70, req: "pierre", desc: "Le métal rougi transforme la colonie en place forte.", unlocks: ["forge", "workbench", "steelWall", "steelDoor", "lamp"] },
+  { id: "meca", name: "Mécanique", cost: 110, req: "forge", desc: "Rouages et poudre : la défense devient une science.", unlocks: ["turret", "trapIED", "kitchen", "bigBed"] },
+  { id: "erudition", name: "Érudition", cost: 150, req: "meca", desc: "Savoir soigner, cultiver et instruire change tout.", unlocks: ["school", "hospital", "greenhouse", "recTable"] },
+  { id: "or", name: "Âge d'or", cost: 200, req: "erudition", desc: "La colonie entre dans la légende des Terres Brisées.", unlocks: ["windmill", "monument", "lighthouse"] },
+];
+
+/* ===================== HISTOIRES ===================== */
+export interface Storyteller {
+  name: string; title: string; img: string; desc: string; accent: string;
+  raidStart: number; raidEvery: [number, number]; raidSize: (d: number) => number;
+  wanderEvery: [number, number];
+}
+export const STORYTELLERS: Storyteller[] = [
   {
-    name: "Cassandre",
-    title: "La Chroniqueuse",
-    desc: "Elle tisse une histoire à tension croissante : les raids gagnent en ampleur à mesure que votre colonie prospère.",
+    name: "Cassandre", title: "La Chroniqueuse",
     img: "https://image.qwenlm.ai/generated-images/b21df901-2eae-4e24-86ef-4ee3d679b80b/_result.png",
-    accent: "#e09f3e",
+    desc: "Elle tisse une histoire à tension croissante : les raids gagnent en ampleur à mesure que votre colonie prospère.",
+    accent: "#e09f3e", raidStart: 3, raidEvery: [4, 6],
+    raidSize: (d) => Math.min(2 + Math.floor(d / 6) + Math.floor(Math.random() * 2), 10),
+    wanderEvery: [5, 8],
   },
   {
-    name: "Randal",
-    title: "Le Chaos",
-    desc: "Imprévisible. Des accalmies trompeuses, puis des tempêtes d'acier tombées de nulle part. Pour les amateurs de sensations.",
+    name: "Randal", title: "Le Chaos",
     img: "https://image.qwenlm.ai/generated-images/42b6ed24-1314-481c-96ef-ba5acf2d35be/_result.png",
-    accent: "#cf4f3f",
+    desc: "Imprévisible. Des accalmies trompeuses, puis des tempêtes d'acier tombées de nulle part.",
+    accent: "#cf4f3f", raidStart: 2.2, raidEvery: [3, 8],
+    raidSize: (d) => Math.min(1 + Math.floor(d / 7) + Math.floor(Math.random() * 4), 12),
+    wanderEvery: [6, 10],
   },
   {
-    name: "Phébie",
-    title: "La Paisible",
-    desc: "Elle préfère les récits doux : des raids rares et modestes, davantage de vagabonds qui frappent à votre porte.",
+    name: "Phébie", title: "La Paisible",
     img: "https://image.qwenlm.ai/generated-images/678adea7-d3c6-4b4c-a588-a9e8a3c82646/_result.png",
-    accent: "#9ab465",
+    desc: "Des récits doux : raids rares et modestes, davantage de vagabonds qui frappent à votre porte.",
+    accent: "#9ab465", raidStart: 4.5, raidEvery: [6, 10],
+    raidSize: (d) => Math.min(1 + Math.floor(d / 9), 5),
+    wanderEvery: [3, 5],
   },
 ];
 
 export const DIFFICULTIES = [
-  { label: "Doux", desc: "Raids espacés et clairsemés", mult: 0.7, interval: 1.45 },
-  { label: "Aventure", desc: "L'expérience prévue", mult: 1, interval: 1 },
-  { label: "Hostile", desc: "Acier, sang et nuits courtes", mult: 1.4, interval: 0.7 },
-];
-
-export const COLONY_NAMES = [
-  "Havre Brisé", "Terres d'Ambre", "Val-Cendre", "Roc-Fendu", "Baie des Loups",
-  "Le Refuge", "Combe-aux-Corbeaux", "Fortune Grise", "L'Éclaircie", "Sous-le-Vent",
+  { label: "Douce", mult: 0.7, desc: "Des voisins presque aimables" },
+  { label: "Âpre", mult: 1, desc: "L'expérience prévue" },
+  { label: "Brutale", mult: 1.4, desc: "La terre ne pardonne rien" },
 ];
 
 export const COLONIST_NAMES = [
-  "Léa", "Marcus", "Yasmine", "Diego", "Ingrid", "Samuel", "Noor", "Viktor",
-  "Awa", "Théo", "Camille", "Boris", "Maëlle", "Jonas", "Suzanne", "Elias",
-  "Faustine", "Ruben", "Aline", "Gaspard",
+  "Lina", "Marc", "Sofia", "Eli", "Nadia", "Bruno", "Maëlle", "Victor",
+  "Anaïs", "Théo", "Camille", "Idris", "Jeanne", "Ruben", "Salomé", "Karl",
+  "Prune", "Octave", "Yseult", "Gaspard", "Colombe", "Milan", "Eden", "Bastien",
 ];
+export const RAIDER_NAMES = ["Vautour", "Mâchoire", "Cendre", "Balafré", "Givre", "Serpent", "Fiel", "Ruine", "Osselet", "Griffe"];
+export const COLONY_NAMES = ["Terres Brisées", "Havre Gris", "Bastion d'Ambre", "Claire-Vallée", "Fort Racine", "L'Échappée"];
 
-export const RAIDER_NAMES = [
-  "Brutus", "Krag", "Vex", "Mordred", "Hella", "Skaar", "Gnarl", "Ivar",
-  "La Balafrée", "Corbeau", "Rouille", "Fenris", "Mara", "Dente",
-];
+export interface FxState {
+  agri: number; cons: number; mine: number; allWork: number; mood: number;
+  wander: number; heal: number; research: number; cook: number; school: boolean;
+}
 
-export const SHIRT_COLORS = ["#7a9849", "#c98d4e", "#4e8ea8", "#b3593f", "#8a6fae", "#a8a03e", "#5f8f7a", "#c96f8a"];
-export const SKIN_COLORS = ["#e8c39a", "#c9976b", "#9c6b46", "#7a4f33", "#f0d3b0", "#b57f52"];
+export interface GameState {
+  seed: number; rng: () => number;
+  storyteller: number; diffMult: number; colonyName: string;
+  timeMin: number; day: number; hour: number; season: number; year: number;
+  terrain: Uint8Array; noise: Float32Array; block: Uint8Array;
+  pawns: Pawn[];
+  objects: Map<number, GObj>;
+  tileObj: Map<string, number>;
+  nextId: number;
+  stockpile: Set<string>;
+  reserved: Map<number, number>;
+  resources: Record<Res, number>;
+  research: { points: number; current: TechId | null; done: TechId[] };
+  fx: FxState;
+  particles: { x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; size: number }[];
+  shake: number; flash: number;
+  nextRaidDay: number; nextWanderDay: number; coupleT: number; researchT: number;
+  logs: { t: string; day: number; msg: string; kind: "good" | "bad" | "info" }[];
+  kills: number; wealth: number;
+  spawn: { x: number; y: number };
+  gameOver: null | { day: number; wealth: number; kills: number; people: number };
+}

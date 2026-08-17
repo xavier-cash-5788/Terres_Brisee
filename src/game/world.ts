@@ -19,7 +19,7 @@ function blob(terrain: Uint8Array, rng: () => number, cx: number, cy: number, r:
   for (let y = Math.floor(cy - r - 1); y <= cy + r + 1; y++) {
     for (let x = Math.floor(cx - r - 1); x <= cx + r + 1; x++) {
       if (!inMap(x, y)) continue;
-      const d = dist(x, y, cx, cy) + rng() * 1.4;
+      const d = dist(x, y, cx, cy) + rng() * 1.6;
       if (d < r) terrain[idx(x, y)] = t;
     }
   }
@@ -32,39 +32,39 @@ export function genTerrain(seed: number): { terrain: Uint8Array; noise: Float32A
   for (let i = 0; i < noise.length; i++) noise[i] = rng();
 
   // taches de terre et de sable
-  for (let i = 0; i < 26; i++) {
-    blob(terrain, rng, rng() * MAP_W, rng() * MAP_H, 2 + rng() * 5, rng() < 0.62 ? T.DIRT : T.SAND);
+  for (let i = 0; i < 320; i++) {
+    blob(terrain, rng, rng() * MAP_W, rng() * MAP_H, 2 + rng() * 6, rng() < 0.62 ? T.DIRT : T.SAND);
   }
   // étangs
-  const ponds = 2 + Math.floor(rng() * 2);
+  const ponds = 24;
   for (let i = 0; i < ponds; i++) {
-    const cx = 6 + rng() * (MAP_W - 12), cy = 6 + rng() * (MAP_H - 12);
-    const r = 2.4 + rng() * 3;
-    blob(terrain, rng, cx, cy, r + 1.1, T.SAND);
+    const cx = 8 + rng() * (MAP_W - 16), cy = 8 + rng() * (MAP_H - 16);
+    const r = 2.4 + rng() * 3.4;
+    blob(terrain, rng, cx, cy, r + 1.2, T.SAND);
     blob(terrain, rng, cx, cy, r, T.WATER);
   }
   // affleurements rocheux (plutôt en périphérie)
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 30; i++) {
     const edge = rng();
-    const cx = edge < 0.5 ? (rng() < 0.5 ? 3 + rng() * 8 : MAP_W - 11 + rng() * 8) : 4 + rng() * (MAP_W - 8);
-    const cy = edge < 0.5 ? 4 + rng() * (MAP_H - 8) : (rng() < 0.5 ? 3 + rng() * 8 : MAP_H - 11 + rng() * 8);
-    const r = 2 + rng() * 2.6;
+    const cx = edge < 0.5 ? (rng() < 0.5 ? 4 + rng() * 40 : MAP_W - 44 + rng() * 40) : 6 + rng() * (MAP_W - 12);
+    const cy = edge < 0.5 ? 6 + rng() * (MAP_H - 12) : (rng() < 0.5 ? 4 + rng() * 40 : MAP_H - 44 + rng() * 40);
+    const r = 2 + rng() * 3.2;
     blob(terrain, rng, cx, cy, r, T.ROCK);
   }
 
-  // point d'apparition : zone herbeuse dégagée près du centre
+  // point d'apparition : zone herbeuse dégagée proche du centre
   let spawn = { x: MAP_W >> 1, y: MAP_H >> 1 };
-  for (let tries = 0; tries < 60; tries++) {
-    const cx = Math.floor(MAP_W / 2 + (rng() - 0.5) * 16);
-    const cy = Math.floor(MAP_H / 2 + (rng() - 0.5) * 12);
+  for (let tries = 0; tries < 80; tries++) {
+    const cx = Math.floor(MAP_W / 2 + (rng() - 0.5) * 80);
+    const cy = Math.floor(MAP_H / 2 + (rng() - 0.5) * 80);
     let ok = true;
-    for (let y = cy - 3; y <= cy + 3 && ok; y++)
-      for (let x = cx - 3; x <= cx + 3 && ok; x++)
+    for (let y = cy - 4; y <= cy + 4 && ok; y++)
+      for (let x = cx - 4; x <= cx + 4 && ok; x++)
         if (!inMap(x, y) || terrain[idx(x, y)] !== T.GRASS) ok = false;
     if (ok) { spawn = { x: cx, y: cy }; break; }
   }
-  for (let y = spawn.y - 3; y <= spawn.y + 3; y++)
-    for (let x = spawn.x - 3; x <= spawn.x + 3; x++)
+  for (let y = spawn.y - 4; y <= spawn.y + 4; y++)
+    for (let x = spawn.x - 4; x <= spawn.x + 4; x++)
       if (inMap(x, y)) terrain[idx(x, y)] = T.GRASS;
 
   return { terrain, noise, spawn };
@@ -73,7 +73,11 @@ export function genTerrain(seed: number): { terrain: Uint8Array; noise: Float32A
 export const terrainWalkable = (t: number) => t === T.GRASS || t === T.DIRT || t === T.SAND;
 
 const BLOCKING: Record<string, number> = {
-  tree: 1, rock: 1, steel: 1, wall: 1, campfire: 1, turret: 1, door: 2,
+  tree: 1, rock: 1, steel: 1,
+  wall: 1, stoneWall: 1, steelWall: 1,
+  campfire: 1, kitchen: 1, turret: 1, greenhouse: 1,
+  well: 1, workbench: 1, forge: 1, school: 1, windmill: 1, monument: 1, lighthouse: 1,
+  door: 2, steelDoor: 2,
 };
 
 export function blockValue(o: GObj): number {
@@ -102,7 +106,7 @@ export function tileBlocked(state: GameState, x: number, y: number, team: "colon
 
 const DIRS = [ [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1] ];
 
-/** Case libre adjacente (8 directions, orthogonales d'abord) pour atteindre un objet en (tx,ty). */
+/** Case libre adjacente (8 directions) pour atteindre un objet en (tx,ty). */
 export function adjacentFree(state: GameState, tx: number, ty: number, team: "colony" | "raider"): { x: number; y: number } | null {
   for (const [dx, dy] of DIRS) {
     const x = tx + dx, y = ty + dy;
@@ -111,35 +115,41 @@ export function adjacentFree(state: GameState, tx: number, ty: number, team: "co
   return null;
 }
 
-/** BFS. Retourne le chemin (cases, départ exclu) ou null. */
+// tampons BFS réutilisés (monde 512×512)
+const TOTAL = MAP_W * MAP_H;
+const PREV = new Int32Array(TOTAL);
+const QUEUE = new Int32Array(TOTAL);
+let STAMP = 0;
+const SEEN = new Int32Array(TOTAL); // -1 => non visité pour le stamp courant
+
+/** BFS 4-directions. Retourne le chemin (départ exclu) ou null. */
 export function findPath(
   state: GameState, sx: number, sy: number, tx: number, ty: number, team: "colony" | "raider"
 ): { x: number; y: number }[] | null {
-  if (!inMap(tx, ty)) return null;
+  if (!inMap(tx, ty) || !inMap(sx, sy)) return null;
   if (sx === tx && sy === ty) return [];
-  const total = MAP_W * MAP_H;
-  const prev = new Int32Array(total).fill(-2);
-  const queue = new Int32Array(total);
+  STAMP++;
+  const stamp = STAMP;
   let qh = 0, qt = 0;
   const start = idx(sx, sy);
-  prev[start] = -1;
-  queue[qt++] = start;
+  PREV[start] = -1; SEEN[start] = stamp;
+  QUEUE[qt++] = start;
   const goal = idx(tx, ty);
   let found = false;
   while (qh < qt) {
-    const cur = queue[qh++];
+    const cur = QUEUE[qh++];
     if (cur === goal) { found = true; break; }
     const cx = cur % MAP_W, cy = (cur / MAP_W) | 0;
     for (let d = 0; d < 4; d++) {
       const nx = cx + DIRS[d][0], ny = cy + DIRS[d][1];
       if (!inMap(nx, ny)) continue;
       const ni = idx(nx, ny);
-      if (prev[ni] !== -2) continue;
-      if (ni !== goal && tileBlocked(state, nx, ny, team)) continue;
-      if (ni === goal && tileBlocked(state, nx, ny, team)) continue;
-      prev[ni] = cur;
-      queue[qt++] = ni;
-      if (qt >= total) break;
+      if (SEEN[ni] === stamp) continue;
+      if (tileBlocked(state, nx, ny, team)) continue;
+      SEEN[ni] = stamp;
+      PREV[ni] = cur;
+      QUEUE[qt++] = ni;
+      if (qt >= TOTAL) break;
     }
   }
   if (!found) return null;
@@ -147,7 +157,7 @@ export function findPath(
   let cur = goal;
   while (cur !== start && cur >= 0) {
     path.push({ x: cur % MAP_W, y: (cur / MAP_W) | 0 });
-    cur = prev[cur];
+    cur = PREV[cur];
   }
   path.reverse();
   return path;

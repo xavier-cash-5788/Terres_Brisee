@@ -1,72 +1,50 @@
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  BedDouble, ChevronsRight, Cog, Crosshair, Dice5, DoorOpen, FastForward,
-  Flame, Grid2x2, Grid3x3, Hammer, HeartPulse, HelpCircle, Leaf, Lightbulb, ListChecks,
-  Moon, Mountain, Pause, Play, ShieldAlert, Skull, Sprout, Square,
-  Swords, TreePine, Users, Volume2, VolumeX, Wheat, X,
+  Baby, ChevronRight, Dices, FlaskConical, Hammer, Heart, HelpCircle,
+  Lock, Moon, Pause, Play, Skull, Sun, Swords, Users, Volume2, VolumeX, X,
 } from "lucide-react";
 import {
-  BUILD_DEFS, DIFFICULTIES, MAP_H, MAP_W, RES_INFO, RES_ORDER, SKILL_ORDER, STORYTELLERS,
-  TILE, WORK_INFO, WORK_ORDER,
+  BUILD_DEFS, BUILD_ORDER, CAT_LABELS, DIFFICULTIES, RES_INFO, RES_ORDER, SEASONS,
+  SKILL_ORDER, STORYTELLERS, TECHS, TRAITS, WORK_INFO, WORK_ORDER,
 } from "./game/types";
-import type { BuildKind, GameState, Res, SkillKey, WorkKey } from "./game/types";
+import type { BuildCat, GameState, Pawn, Res, SkillKey, WorkKey } from "./game/types";
 import {
-  affordCost, canBuildAt, createGame, dayOf, demolish, fmtTime, getPawn, objLabel,
-  randomColonyName, seasonOf, skillLevel, tick, tryBuild,
+  buildAt, cancelAt, createGame, demolish, randomColonyName, startResearch,
+  techUnlocked, tileInfo, toggleSound, update,
 } from "./game/engine";
-import { clampCam, renderGame, renderMinimap, screenToTile } from "./game/render";
-import type { Cam } from "./game/render";
+import { renderGame, renderMinimap } from "./game/render";
+import type { View } from "./game/render";
+import { MAP_H, MAP_W } from "./game/types";
 import { sfx } from "./game/audio";
 
-type Sel = { kind: "pawn" | "obj"; id: number } | null;
-
-const BUILD_ICONS: Record<BuildKind, typeof Hammer> = {
-  zone: Grid3x3, wall: Square, door: DoorOpen, floor: Grid2x2, bed: BedDouble,
-  campfire: Flame, torch: Lightbulb, plot: Sprout, trap: ShieldAlert, turret: Crosshair,
-};
-const RES_ICONS: Record<Res, typeof Hammer> = {
-  wood: TreePine, stone: Mountain, food: Wheat, steel: Cog, herbs: Leaf,
-};
-const SKILL_LABELS: Record<SkillKey, string> = {
-  construction: "Construction", agriculture: "Agriculture", minage: "Minage", combat: "Combat", soins: "Soins",
-};
-const CAT_LABELS: Record<string, string> = {
-  ordres: "Ordres", structures: "Structures", mobilier: "Mobilier", production: "Production", defense: "Défense",
-};
-
-const k = (x: number, y: number) => `${x},${y}`;
-
+/* ============================================================ */
 export default function App() {
   const [screen, setScreen] = useState<"menu" | "game">("menu");
   const [storyteller, setStoryteller] = useState(0);
   const [difficulty, setDifficulty] = useState(1);
   const [colonyName, setColonyName] = useState(randomColonyName());
-  const [gameKey, setGameKey] = useState(0);
-  const gameRef = useRef<GameState | null>(null);
+  const [runKey, setRunKey] = useState(0);
 
-  const start = () => {
-    sfx.init();
-    sfx.play("join");
-    gameRef.current = createGame(storyteller, difficulty, colonyName.trim());
-    setGameKey((v) => v + 1);
-    setScreen("game");
-  };
-
-  return screen === "menu" || !gameRef.current ? (
-    <MenuScreen
-      storyteller={storyteller} setStoryteller={setStoryteller}
-      difficulty={difficulty} setDifficulty={setDifficulty}
-      colonyName={colonyName} setColonyName={setColonyName}
-      onStart={start}
+  if (screen === "menu") {
+    return (
+      <Menu
+        storyteller={storyteller} setStoryteller={setStoryteller}
+        difficulty={difficulty} setDifficulty={setDifficulty}
+        colonyName={colonyName} setColonyName={setColonyName}
+        onStart={() => { setRunKey((k) => k + 1); setScreen("game"); }}
+      />
+    );
+  }
+  return (
+    <Game
+      key={runKey} storyteller={storyteller} difficulty={difficulty} colonyName={colonyName}
+      onExit={() => setScreen("menu")}
     />
-  ) : (
-    <GameView key={gameKey} game={gameRef.current} onExit={() => setScreen("menu")} />
   );
 }
 
-// ============================ ÉCRAN TITRE ============================
-
-function MenuScreen(props: {
+/* ============================================================ */
+function Menu(props: {
   storyteller: number; setStoryteller: (i: number) => void;
   difficulty: number; setDifficulty: (i: number) => void;
   colonyName: string; setColonyName: (s: string) => void;
@@ -74,660 +52,583 @@ function MenuScreen(props: {
 }) {
   const [broken, setBroken] = useState<Record<number, boolean>>({});
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-soil-950 text-soil-100">
-      {/* fond en couches */}
-      <div className="absolute inset-0" style={{
+    <div className="fixed inset-0 overflow-y-auto bg-[#14161a] text-[#e8e2d0]"
+      style={{
         backgroundImage:
-          "radial-gradient(900px 500px at 12% -10%, rgba(224,159,62,0.14), transparent 60%)," +
-          "radial-gradient(800px 600px at 95% 15%, rgba(92,116,55,0.16), transparent 55%)," +
-          "radial-gradient(700px 700px at 50% 120%, rgba(46,94,126,0.12), transparent 60%)," +
-          "linear-gradient(180deg, #17130c 0%, #14110b 55%, #0f0d08 100%)",
-      }} />
-      <div className="drift absolute inset-0 opacity-[0.05]" style={{
-        backgroundImage: "repeating-linear-gradient(0deg, #ece2c4 0 1px, transparent 1px 3px), repeating-linear-gradient(90deg, #ece2c4 0 1px, transparent 1px 5px)",
-      }} />
-      {/* collines en silhouette */}
-      <svg className="absolute bottom-0 left-0 w-full opacity-60" viewBox="0 0 1200 180" preserveAspectRatio="none" style={{ height: "26vh" }}>
-        <path d="M0 180 L0 120 L140 70 L260 110 L420 40 L560 100 L720 55 L880 105 L1040 65 L1200 110 L1200 180 Z" fill="#1d1910" />
-        <path d="M0 180 L0 150 L180 105 L330 140 L520 90 L700 135 L900 100 L1200 145 L1200 180 Z" fill="#17130c" />
-      </svg>
+          "radial-gradient(1100px 500px at 75% -10%, rgba(224,159,62,0.12), transparent 60%), radial-gradient(900px 600px at 10% 110%, rgba(63,125,92,0.12), transparent 60%), linear-gradient(#171a1f, #101216)",
+      }}>
+      <div className="mx-auto flex min-h-full w-full max-w-[1120px] flex-col px-6 py-8">
+        <header className="flex items-end justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-3">
+              <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden>
+                <path d="M20 3 33 12v14L20 37 7 26V12Z" fill="none" stroke="#e09f3e" strokeWidth="2.4" />
+                <path d="M20 11 27 16v8l-7 6-7-6v-8Z" fill="#e09f3e" opacity="0.85" />
+              </svg>
+              <h1 className="font-display text-[42px] font-extrabold leading-none tracking-tight text-[#f2ead2]">
+                TERRES <span className="text-[#e09f3e]">BRISÉES</span>
+              </h1>
+            </div>
+            <p className="mt-2 max-w-[560px] text-[13px] leading-relaxed text-[#a8a294]">
+              Un simulateur de colonie. Trois survivants, une vallée hostile, des pillards à l'horizon.
+              Bâtissez, cultivez, fondez des familles — et priez pour que le conteur soit clément.
+            </p>
+          </div>
+          <div className="hidden shrink-0 rounded border border-[#3a3d44] bg-[#1c1f25] px-3 py-2 text-[11px] leading-relaxed text-[#a8a294] md:block">
+            <span className="font-semibold text-[#d8cfae]">Commandes</span><br />
+            Glisser : caméra · Molette : zoom<br />
+            ZQSD / WASD : déplacer · Espace : pause<br />
+            Clic droit : annuler · 1-3 : vitesse
+          </div>
+        </header>
 
-      <div className="relative z-10 mx-auto flex h-full max-w-6xl flex-col justify-center gap-8 px-8 lg:flex-row lg:items-center lg:gap-14">
-        {/* colonne branding */}
-        <div className="max-w-xl fade-up">
-          <p className="panel-title mb-3 !text-ember-500">Simulateur de colonie · une seule page</p>
-          <h1 className="title-in font-display text-6xl font-extrabold leading-[0.95] tracking-tight text-soil-50 lg:text-7xl">
-            Terres<br />
-            <span className="text-ember-500">Brisées</span>
-          </h1>
-          <p className="mt-5 max-w-md text-[15px] leading-relaxed text-soil-300">
-            Trois survivants, une clairière, des nuits pleines de dents. Bâtissez, semez,
-            soignez vos colons — leurs humeurs, leurs peurs, leurs talents — et survivez
-            aux raids que le conteur vous enverra.
-          </p>
-          <ul className="mt-6 space-y-2.5 text-[13px] text-soil-200">
-            {[
-              [Hammer, "Construisez murs, lits, tourelles et parcelles agricoles"],
-              [Users, "Chaque colon a ses besoins, son moral et ses compétences"],
-              [Swords, "Repoussez les raids et récupérez l'acier des vaincus"],
-              [Moon, "Jours, nuits et saisons rythment la colonie"],
-            ].map(([Ic, txt], i) => {
-              const Icon = Ic as typeof Hammer;
-              return (
-                <li key={i} className="flex items-center gap-3">
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-soil-700 bg-soil-850 text-ember-400">
-                    <Icon size={14} />
-                  </span>
-                  {txt as string}
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-
-        {/* colonne configuration */}
-        <div className="panel fade-up w-full max-w-2xl rounded-xl p-5 lg:p-6" style={{ animationDelay: "0.12s" }}>
-          <p className="panel-title">Choisissez votre conteur</p>
-          <div className="mt-3 grid grid-cols-3 gap-2.5">
+        <section className="mt-8">
+          <h2 className="font-display text-[13px] font-bold uppercase tracking-[0.18em] text-[#8f8a7a]">Choisissez votre conteur</h2>
+          <div className="mt-3 grid gap-3 md:grid-cols-3">
             {STORYTELLERS.map((st, i) => (
-              <button
-                key={st.name}
+              <button key={st.name}
                 onClick={() => { sfx.init(); sfx.play("click"); props.setStoryteller(i); }}
-                className={`group relative overflow-hidden rounded-lg border text-left transition-all duration-150 ${
+                className={`group relative overflow-hidden rounded-md border text-left transition-all duration-200 ${
                   props.storyteller === i
-                    ? "border-ember-500 shadow-[0_0_0_1px_#e09f3e_inset,0_0_24px_rgba(224,159,62,0.18)]"
-                    : "border-soil-700 hover:border-soil-500"
-                }`}
-              >
-                <div className="relative h-28 overflow-hidden bg-soil-800 sm:h-32">
-                  {broken[i] ? (
-                    <div className="flex h-full items-center justify-center font-display text-4xl font-bold" style={{ color: st.accent }}>
-                      {st.name[0]}
-                    </div>
+                    ? "border-[#e09f3e] shadow-[0_0_0_1px_#e09f3e,0_10px_30px_rgba(0,0,0,0.45)]"
+                    : "border-[#33363d] hover:border-[#5a5f68]"
+                }`}>
+                <div className="relative h-44 w-full overflow-hidden bg-[#23262d]">
+                  {!broken[i] ? (
+                    <img src={st.img} alt={st.name} onError={() => setBroken((b) => ({ ...b, [i]: true }))}
+                      className={`h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-105 ${
+                        props.storyteller === i ? "" : "opacity-75 saturate-[0.8]"}`} />
                   ) : (
-                    <img
-                      src={st.img} alt={st.name} onError={() => setBroken((b) => ({ ...b, [i]: true }))}
-                      className={`h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-105 ${props.storyteller === i ? "" : "opacity-75 saturate-[0.8]"}`}
-                    />
+                    <div className="flex h-full w-full items-center justify-center">
+                      <Skull size={44} style={{ color: st.accent }} />
+                    </div>
                   )}
-                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent px-2.5 pb-1.5 pt-6">
-                    <p className="font-display text-sm font-bold text-soil-50">{st.name}</p>
-                    <p className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: st.accent }}>{st.title}</p>
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#14161a] via-transparent to-transparent" />
+                  <div className="absolute bottom-2 left-3">
+                    <div className="font-display text-lg font-bold leading-tight text-[#f2ead2]">{st.name}</div>
+                    <div className="text-[11px] font-semibold uppercase tracking-widest" style={{ color: st.accent }}>{st.title}</div>
                   </div>
+                  {props.storyteller === i && (
+                    <div className="absolute right-2 top-2 rounded-sm px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#14161a]" style={{ background: st.accent }}>
+                      Choisi
+                    </div>
+                  )}
                 </div>
-                <p className="px-2.5 py-2 text-[10.5px] leading-snug text-soil-300">{st.desc}</p>
+                <p className="px-3 py-2.5 text-[12px] leading-snug text-[#a8a294]">{st.desc}</p>
               </button>
             ))}
           </div>
+        </section>
 
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            <div>
-              <p className="panel-title">Difficulté</p>
-              <div className="mt-2 grid grid-cols-3 gap-1.5">
-                {DIFFICULTIES.map((d, i) => (
-                  <button key={d.label} onClick={() => { sfx.play("click"); props.setDifficulty(i); }}
-                    className={`btn !px-1 !text-[11px] ${props.difficulty === i ? "on" : ""}`} title={d.desc}>
-                    {d.label}
-                  </button>
-                ))}
-              </div>
-              <p className="mt-1.5 text-[11px] italic text-soil-400">{DIFFICULTIES[props.difficulty].desc}</p>
-            </div>
-            <div>
-              <p className="panel-title">Nom de la colonie</p>
-              <div className="mt-2 flex gap-1.5">
-                <input
-                  value={props.colonyName}
-                  onChange={(e) => props.setColonyName(e.target.value)}
-                  maxLength={24}
-                  className="w-full rounded-md border border-soil-700 bg-soil-900 px-3 py-1.5 font-display text-sm font-semibold text-soil-100 outline-none focus:border-ember-500"
-                />
-                <button className="btn !px-2.5" title="Nom aléatoire" onClick={() => { sfx.play("click"); props.setColonyName(randomColonyName()); }}>
-                  <Dice5 size={16} />
+        <section className="mt-7 grid gap-6 md:grid-cols-[1fr_320px]">
+          <div>
+            <h2 className="font-display text-[13px] font-bold uppercase tracking-[0.18em] text-[#8f8a7a]">Difficulté</h2>
+            <div className="mt-3 flex gap-2">
+              {DIFFICULTIES.map((d, i) => (
+                <button key={d.label} onClick={() => { sfx.init(); sfx.play("click"); props.setDifficulty(i); }}
+                  className={`flex-1 rounded-md border px-3 py-2.5 text-left transition-all ${
+                    props.difficulty === i ? "border-[#e09f3e] bg-[#26231c]" : "border-[#33363d] bg-[#1a1d22] hover:border-[#5a5f68]"}`}>
+                  <div className={`font-display text-sm font-bold ${props.difficulty === i ? "text-[#e09f3e]" : "text-[#d8cfae]"}`}>{d.label}</div>
+                  <div className="mt-0.5 text-[11px] text-[#8f8a7a]">{d.desc}</div>
                 </button>
-              </div>
+              ))}
             </div>
+
+            <h2 className="font-display mt-7 text-[13px] font-bold uppercase tracking-[0.18em] text-[#8f8a7a]">Nom de la colonie</h2>
+            <div className="mt-3 flex gap-2">
+              <input value={props.colonyName} onChange={(e) => props.setColonyName(e.target.value)}
+                maxLength={26}
+                className="h-11 flex-1 rounded-md border border-[#33363d] bg-[#1a1d22] px-3 font-display text-sm font-semibold text-[#e8e2d0] outline-none focus:border-[#e09f3e]" />
+              <button onClick={() => { sfx.play("click"); props.setColonyName(randomColonyName()); }}
+                className="flex h-11 items-center gap-2 rounded-md border border-[#33363d] bg-[#1a1d22] px-3 text-[12px] font-semibold text-[#a8a294] transition-colors hover:border-[#5a5f68] hover:text-[#e8e2d0]">
+                <Dices size={15} /> Aléatoire
+              </button>
+            </div>
+
+            <button onClick={() => { sfx.init(); sfx.play("ui"); props.onStart(); }}
+              className="font-display mt-8 flex h-14 w-full items-center justify-center gap-3 rounded-md bg-[#e09f3e] text-lg font-extrabold uppercase tracking-wider text-[#1c1508] shadow-[0_8px_24px_rgba(224,159,62,0.35)] transition-all hover:bg-[#f0b25b] hover:shadow-[0_10px_32px_rgba(224,159,62,0.5)] active:translate-y-0.5 md:w-auto md:px-12">
+              <ChevronRight size={20} /> Fonder la colonie
+            </button>
           </div>
 
-          <button onClick={props.onStart} className="btn btn-acc mt-5 w-full !py-3 font-display !text-base font-bold tracking-wide">
-            Fonder la colonie — 3 colons, 1 destin
-          </button>
-          <p className="mt-2.5 text-center text-[11px] text-soil-400">
-            Glisser : caméra · Molette : zoom · Espace : pause · Tout se joue au clavier-souris.
-          </p>
-        </div>
+          <aside className="rounded-md border border-[#33363d] bg-[#1a1d22] p-4">
+            <h3 className="font-display text-[12px] font-bold uppercase tracking-[0.18em] text-[#8f8a7a]">La vie de colon</h3>
+            <ul className="mt-3 space-y-2.5 text-[12px] leading-relaxed text-[#a8a294]">
+              <li><b className="text-[#d8cfae]">ADN & caractère</b> — chaque colon naît avec des traits génétiques et un tempérament qui colorent son moral.</li>
+              <li><b className="text-[#d8cfae]">Mémoire</b> — deuils, naissances, repas chauds : tout laisse une trace qui s'estompe avec le temps.</li>
+              <li><b className="text-[#d8cfae]">Familles</b> — des couples se forment, des enfants naissent et grandissent jusqu'à l'âge adulte.</li>
+              <li><b className="text-[#d8cfae]">30 constructions</b> — du sac de couchage au phare, débloquées par 5 technologies.</li>
+              <li><b className="text-[#d8cfae]">Le temps s'écoule lentement</b> — une journée dure 4 minutes. Savourez chaque saison.</li>
+            </ul>
+          </aside>
+        </section>
+        <footer className="mt-10 pb-2 text-center text-[11px] text-[#5f5b50]">
+          Hommage aux jeux de colonie — toute ressemblance avec des conteurs existants est un acte d'amour.
+        </footer>
       </div>
     </div>
   );
 }
 
-// ============================ VUE DE JEU ============================
+/* ============================================================ */
+type Tab = "colons" | "construire" | "priorites" | "techno";
 
-function GameView({ game, onExit }: { game: GameState; onExit: () => void }) {
+function Game(props: { storyteller: number; difficulty: number; colonyName: string; onExit: () => void }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const miniRef = useRef<HTMLCanvasElement>(null);
-  const camRef = useRef<Cam>({ x: (game.spawn.x + 0.5) * TILE, y: (game.spawn.y + 0.5) * TILE, z: 1.05 });
+  const mmRef = useRef<HTMLCanvasElement>(null);
+  const gameRef = useRef<GameState | null>(null);
+  const camRef = useRef({ x: 0, y: 0, z: 20 });
+  const mouseRef = useRef({ sx: 0, sy: 0, wx: 0, wy: 0, pan: false, paint: false, lx: 0, ly: 0, plX: -99, plY: -99 });
   const keysRef = useRef<Set<string>>(new Set());
-  const [, force] = useReducer((x: number) => x + 1, 0);
 
-  const [sel, setSelState] = useState<Sel>(null);
-  const selRef = useRef<Sel>(null);
-  const [build, setBuildState] = useState<BuildKind | null>(null);
-  const buildRef = useRef<BuildKind | null>(null);
-  const [tab, setTab] = useState<"build" | "prio">("build");
-  const [toast, setToast] = useState<string | null>(null);
-  const [help, setHelp] = useState(true);
-  const [muted, setMuted] = useState(false);
-  const followRef = useRef<number | null>(null);
-  const [follow, setFollowState] = useState<number | null>(null);
-  const hoverTileRef = useRef<{ x: number; y: number } | null>(null);
-  const hoverPawnRef = useRef<number | null>(null);
-  const mouseRef = useRef({ down: false, sx: 0, sy: 0, panned: false, painting: false, lastTile: "", lastToastT: 0 });
-  const prevSpeedRef = useRef(1);
-  const toastTimer = useRef(0);
+  const [, setTick] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  const [tab, setTab] = useState<Tab>("colons");
+  const [build, setBuild] = useState<string | null>(null);
+  const [demolishMode, setDemolishMode] = useState(false);
+  const [sel, setSel] = useState<number | null>(null);
+  const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
+  const [soundOn, setSoundOn] = useState(true);
+  const [showHelp, setShowHelp] = useState(false);
 
-  const setSel = (v: Sel) => { selRef.current = v; setSelState(v); };
-  const setBuild = (v: BuildKind | null) => { buildRef.current = v; setBuildState(v); };
-  const setFollow = (v: number | null) => { followRef.current = v; setFollowState(v); };
+  const buildRef = useRef(build); buildRef.current = build;
+  const demolishRef = useRef(demolishMode); demolishRef.current = demolishMode;
+  const pausedRef = useRef(paused); pausedRef.current = paused;
+  const speedRef = useRef(speed); speedRef.current = speed;
+  const selRef = useRef(sel); selRef.current = sel;
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 2200);
-  };
+  const g = () => gameRef.current!;
 
-  // ----- boucle principale -----
+  /* ---------- init & boucle ---------- */
   useEffect(() => {
-    const canvas = canvasRef.current!;
-    const wrap = wrapRef.current!;
-    const ctx = canvas.getContext("2d")!;
-    let raf = 0;
-    let last = performance.now();
-    let uiAcc = 0, mmAcc = 0, tReal = 0;
-    let w = 10, h = 10, dpr = 1;
-
+    const game = createGame(props.storyteller, props.difficulty, props.colonyName);
+    gameRef.current = game;
+    const wrap = wrapRef.current!, canvas = canvasRef.current!;
     const resize = () => {
-      const r = wrap.getBoundingClientRect();
-      dpr = Math.min(1.5, window.devicePixelRatio || 1);
-      w = r.width; h = r.height;
-      canvas.width = Math.floor(w * dpr);
-      canvas.height = Math.floor(h * dpr);
-      canvas.style.width = `${w}px`;
-      canvas.style.height = `${h}px`;
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      canvas.width = Math.floor(wrap.clientWidth * dpr);
+      canvas.height = Math.floor(wrap.clientHeight * dpr);
+      canvas.style.width = `${wrap.clientWidth}px`;
+      canvas.style.height = `${wrap.clientHeight}px`;
     };
     resize();
     window.addEventListener("resize", resize);
 
-    const frame = (now: number) => {
-      const dt = Math.min(0.1, (now - last) / 1000);
-      last = now;
-      tReal += dt;
-      const cam = camRef.current;
-
-      // clavier : déplacement caméra
-      const keys = keysRef.current;
-      const pan = 560 * dt / cam.z;
-      if (keys.has("arrowleft") || keys.has("q") || keys.has("a")) cam.x -= pan;
-      if (keys.has("arrowright") || keys.has("d")) cam.x += pan;
-      if (keys.has("arrowup") || keys.has("z") || keys.has("w")) cam.y -= pan;
-      if (keys.has("arrowdown") || keys.has("s")) cam.y += pan;
-
-      // suivi d'un colon
-      const fid = followRef.current;
-      if (fid != null) {
-        const p = getPawn(game, fid);
-        if (p) { cam.x = p.x * TILE; cam.y = p.y * TILE; }
-        else { followRef.current = null; setFollowState(null); }
-      }
-
-      tick(game, dt);
-      if (game.events.length) {
-        const evs = game.events.splice(0, game.events.length);
-        for (const e of evs) sfx.play(e);
-      }
-      clampCam(cam, w, h);
-
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const labels = new Set<number>();
-      if (hoverPawnRef.current != null) labels.add(hoverPawnRef.current);
-      if (selRef.current?.kind === "pawn") labels.add(selRef.current.id);
-      const ht = hoverTileRef.current;
-      const bk = buildRef.current;
-      renderGame(ctx, game, cam, w, h, {
-        build: bk,
-        buildOk: bk && ht ? canBuildAt(game, bk, ht.x, ht.y) && affordCost(game, BUILD_DEFS[bk].cost) : false,
-        hoverTile: ht,
-        selId: selRef.current?.id ?? null,
-        selKind: selRef.current?.kind ?? null,
-        labelIds: labels,
-      }, tReal);
-
-      mmAcc += dt;
-      if (mmAcc > 0.3) {
-        mmAcc = 0;
-        const mc = miniRef.current;
-        if (mc) {
-          const mg = mc.getContext("2d")!;
-          renderMinimap(mg, game, cam, mc.width, mc.height, w, h);
-        }
-      }
-      uiAcc += dt;
-      if (uiAcc > 0.2) { uiAcc = 0; force(); }
-      raf = requestAnimationFrame(frame);
+    camRef.current = {
+      x: game.spawn.x - wrap.clientWidth / 2 / 20,
+      y: game.spawn.y - wrap.clientHeight / 2 / 20,
+      z: 20,
     };
-    raf = requestAnimationFrame(frame);
 
-    const kd = (e: KeyboardEvent) => {
-      const key = e.key.toLowerCase();
-      if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(key)) e.preventDefault();
-      keysRef.current.add(key);
-      if (key === " ") {
-        if (game.speed > 0) { prevSpeedRef.current = game.speed; game.speed = 0; }
-        else game.speed = prevSpeedRef.current;
-        sfx.play("click"); force();
-      }
-      if (key === "1" || key === "2" || key === "3") { game.speed = Number(key); force(); }
-      if (key === "escape") { setBuild(null); setSel(null); }
-      if (key === "m") toggleMute();
+    const onKey = (e: KeyboardEvent, down: boolean) => {
+      const k = e.key.toLowerCase();
+      if (down) keysRef.current.add(k); else keysRef.current.delete(k);
+      if (!down) return;
+      if (k === " ") { e.preventDefault(); setPaused((p) => !p); }
+      if (k === "1") setSpeed(1);
+      if (k === "2") setSpeed(2);
+      if (k === "3") setSpeed(3);
+      if (k === "escape") { setBuild(null); setDemolishMode(false); setSel(null); }
+      if (k === "b") setTab("construire");
     };
-    const ku = (e: KeyboardEvent) => keysRef.current.delete(e.key.toLowerCase());
+    const kd = (e: KeyboardEvent) => onKey(e, true);
+    const ku = (e: KeyboardEvent) => onKey(e, false);
     window.addEventListener("keydown", kd);
     window.addEventListener("keyup", ku);
+
+    const hud = window.setInterval(() => setTick((t) => t + 1), 125);
+
+    let raf = 0;
+    let last = performance.now();
+    const loop = (now: number) => {
+      raf = requestAnimationFrame(loop);
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const gm = gameRef.current;
+      if (!gm) return;
+
+      // clavier caméra
+      const keys = keysRef.current;
+      const mv = 460 / camRef.current.z * dt;
+      if (keys.has("arrowleft") || keys.has("q") || keys.has("a")) camRef.current.x -= mv;
+      if (keys.has("arrowright") || keys.has("d")) camRef.current.x += mv;
+      if (keys.has("arrowup") || keys.has("z") || keys.has("w")) camRef.current.y -= mv;
+      if (keys.has("arrowdown") || keys.has("s")) camRef.current.y += mv;
+
+      // simulation (1 journée ≈ 4 min réelles à vitesse 1)
+      update(gm, dt, speedRef.current, pausedRef.current || !!gm.gameOver);
+
+      // clamp caméra
+      const w = canvas.width, h = canvas.height;
+      const vw = w / camRef.current.z, vh = h / camRef.current.z;
+      camRef.current.x = Math.max(-8, Math.min(MAP_W + 8 - vw, camRef.current.x));
+      camRef.current.y = Math.max(-8, Math.min(MAP_H + 8 - vh, camRef.current.y));
+
+      const ctx = canvas.getContext("2d")!;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      const view: View = {
+        camX: camRef.current.x, camY: camRef.current.y, zoom: camRef.current.z,
+        w: canvas.width, h: canvas.height, time: now / 1000,
+      };
+      const m = mouseRef.current;
+      const hx = Math.floor(m.wx), hy = Math.floor(m.wy);
+      renderGame(ctx, gm, view, {
+        hover: m.sx >= 0 && hx >= 0 && hy >= 0 && hx < MAP_W && hy < MAP_H ? { x: hx, y: hy } : null,
+        build: buildRef.current, demolish: demolishRef.current, selectedId: selRef.current,
+      });
+      if (mmRef.current) renderMinimap(mmRef.current, gm, view);
+    };
+    raf = requestAnimationFrame(loop);
+
     return () => {
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", resize);
       window.removeEventListener("keydown", kd);
       window.removeEventListener("keyup", ku);
+      window.clearInterval(hud);
     };
-  }, [game]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const toggleMute = () => {
-    setMuted((m) => { sfx.muted = !m; return !m; });
+  /* ---------- souris ---------- */
+  const screenToWorld = (sx: number, sy: number) => {
+    const rect = canvasRef.current!.getBoundingClientRect();
+    const dpr = canvasRef.current!.width / rect.width;
+    const px = (sx - rect.left) * dpr, py = (sy - rect.top) * dpr;
+    return {
+      wx: camRef.current.x + px / camRef.current.z,
+      wy: camRef.current.y + py / camRef.current.z,
+    };
   };
 
-  // ----- souris -----
-  const localPos = (e: React.PointerEvent | React.MouseEvent | React.WheelEvent) => {
-    const r = canvasRef.current!.getBoundingClientRect();
-    return { sx: e.clientX - r.left, sy: e.clientY - r.top, w: r.width, h: r.height };
+  const tryBuildAt = (tx: number, ty: number) => {
+    const gm = g();
+    if (!buildRef.current) return;
+    const r = buildAt(gm, buildRef.current, tx, ty);
+    if (r === "ok") sfx.play("build");
   };
 
-  const pickAt = (sx: number, sy: number, w: number, h: number) => {
-    const cam = camRef.current;
-    const wx = (cam.x + (sx - w / 2) / cam.z) / TILE;
-    const wy = (cam.y + (sy - h / 2) / cam.z) / TILE;
-    let best: { kind: "pawn"; id: number } | null = null;
-    let bd = 0.7;
-    for (const p of game.pawns) {
-      const d = Math.hypot(p.x - wx, p.y - wy);
-      if (d < bd) { bd = d; best = { kind: "pawn", id: p.id }; }
-    }
-    if (best) return best;
-    const t = screenToTile(cam, sx, sy, w, h);
-    const id = game.tileObj.get(k(t.x, t.y));
-    if (id != null) return { kind: "obj" as const, id };
-    return null;
-  };
-
-  const onPointerDown = (e: React.PointerEvent) => {
-    if (e.button !== 0) return;
+  const onMouseDown = (e: React.MouseEvent) => {
+    sfx.init();
     const m = mouseRef.current;
-    const { sx, sy } = localPos(e);
-    m.down = true; m.sx = sx; m.sy = sy; m.panned = false;
-    const bk = buildRef.current;
-    if (bk && BUILD_DEFS[bk].paint) {
-      m.painting = true;
-      paintAt(sx, sy);
-    }
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
-  };
-
-  const paintAt = (sx: number, sy: number) => {
-    const { w, h } = { w: canvasRef.current!.clientWidth, h: canvasRef.current!.clientHeight };
-    const t = screenToTile(camRef.current, sx, sy, w, h);
-    const bk = buildRef.current;
-    if (!bk) return;
-    const tk = k(t.x, t.y);
-    const m = mouseRef.current;
-    if (m.lastTile === tk) return;
-    m.lastTile = tk;
-    if (!tryBuild(game, bk, t.x, t.y)) {
-      const now = performance.now();
-      if (now - m.lastToastT > 900) {
-        m.lastToastT = now;
-        showToast(affordCost(game, BUILD_DEFS[bk].cost) ? "Emplacement invalide" : "Ressources insuffisantes");
-      }
-    }
-    force();
-  };
-
-  const onPointerMove = (e: React.PointerEvent) => {
-    const m = mouseRef.current;
-    const { sx, sy, w, h } = localPos(e);
-    hoverTileRef.current = screenToTile(camRef.current, sx, sy, w, h);
-    // pion survolé
-    const cam = camRef.current;
-    const wx = (cam.x + (sx - w / 2) / cam.z) / TILE;
-    const wy = (cam.y + (sy - h / 2) / cam.z) / TILE;
-    let hp: number | null = null, bd = 0.7;
-    for (const p of game.pawns) {
-      const d = Math.hypot(p.x - wx, p.y - wy);
-      if (d < bd) { bd = d; hp = p.id; }
-    }
-    if (hp !== hoverPawnRef.current) hoverPawnRef.current = hp;
-
-    if (!m.down) return;
-    const bk = buildRef.current;
-    if (m.painting && bk) { paintAt(sx, sy); return; }
-    const dx = sx - m.sx, dy = sy - m.sy;
-    if (Math.hypot(dx, dy) > 5) m.panned = true;
-    if (m.panned) {
-      camRef.current.x -= dx / camRef.current.z;
-      camRef.current.y -= dy / camRef.current.z;
-      m.sx = sx; m.sy = sy;
-    }
-  };
-
-  const onPointerUp = (e: React.PointerEvent) => {
-    const m = mouseRef.current;
-    if (!m.down) return;
-    m.down = false;
-    m.painting = false;
-    m.lastTile = "";
-    if (m.panned) return;
-    const { sx, sy, w, h } = localPos(e);
-    const bk = buildRef.current;
-    if (bk) {
-      if (!BUILD_DEFS[bk].paint) {
-        const t = screenToTile(camRef.current, sx, sy, w, h);
-        if (!tryBuild(game, bk, t.x, t.y)) {
-          showToast(affordCost(game, BUILD_DEFS[bk].cost) ? "Emplacement invalide" : "Ressources insuffisantes");
-          sfx.play("error");
-        } else force();
-      }
+    m.sx = e.clientX; m.sy = e.clientY;
+    const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+    m.wx = wx; m.wy = wy;
+    const tx = Math.floor(wx), ty = Math.floor(wy);
+    if (e.button === 1 || e.button === 2) {
+      m.pan = true; m.lx = e.clientX; m.ly = e.clientY;
       return;
     }
-    const picked = pickAt(sx, sy, w, h);
-    setSel(picked);
-    sfx.play("click");
-    force();
+    if (e.button !== 0) return;
+    if (buildRef.current) {
+      m.paint = true;
+      m.plX = tx; m.plY = ty;
+      tryBuildAt(tx, ty);
+      return;
+    }
+    if (demolishRef.current) {
+      const gm = g();
+      if (!cancelAt(gm, tx, ty) && demolish(gm, tx, ty)) sfx.play("demolish");
+      return;
+    }
+    // sélection pion
+    const gm = g();
+    let best: Pawn | null = null, bd = 1.1;
+    for (const p of gm.pawns) {
+      const d = Math.hypot(p.fx - wx, p.fy + 0.5 - wy);
+      if (d < bd) { bd = d; best = p; }
+    }
+    if (best) { setSel(best.id); sfx.play("click"); }
+    else setSel(null);
   };
+
+  const onMouseMove = (e: React.MouseEvent) => {
+    const m = mouseRef.current;
+    const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+    m.wx = wx; m.wy = wy;
+    setHover({ x: Math.floor(wx), y: Math.floor(wy) });
+    if (m.pan) {
+      const rect = canvasRef.current!.getBoundingClientRect();
+      const dpr = canvasRef.current!.width / rect.width;
+      camRef.current.x -= ((e.clientX - m.lx) * dpr) / camRef.current.z;
+      camRef.current.y -= ((e.clientY - m.ly) * dpr) / camRef.current.z;
+      m.lx = e.clientX; m.ly = e.clientY;
+    } else if (m.paint && buildRef.current) {
+      const tx = Math.floor(wx), ty = Math.floor(wy);
+      if (tx !== m.plX || ty !== m.plY) { m.plX = tx; m.plY = ty; tryBuildAt(tx, ty); }
+    }
+    m.sx = e.clientX; m.sy = e.clientY;
+  };
+
+  const stopMouse = () => { const m = mouseRef.current; m.pan = false; m.paint = false; };
 
   const onWheel = (e: React.WheelEvent) => {
-    const { sx, sy, w, h } = localPos(e);
-    const cam = camRef.current;
-    const wx = cam.x + (sx - w / 2) / cam.z;
-    const wy = cam.y + (sy - h / 2) / cam.z;
-    cam.z = Math.max(0.55, Math.min(1.9, cam.z * Math.exp(-e.deltaY * 0.0012)));
-    cam.x = wx - (sx - w / 2) / cam.z;
-    cam.y = wy - (sy - h / 2) / cam.z;
+    const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+    const z0 = camRef.current.z;
+    const z1 = Math.max(9, Math.min(64, z0 * Math.exp(-e.deltaY * 0.0012)));
+    camRef.current.z = z1;
+    camRef.current.x = wx - (wx - camRef.current.x) * (z0 / z1);
+    camRef.current.y = wy - (wy - camRef.current.y) * (z0 / z1);
   };
 
-  const onMiniClick = (e: React.MouseEvent) => {
-    const mc = miniRef.current!;
-    const r = mc.getBoundingClientRect();
-    const mx = e.clientX - r.left, my = e.clientY - r.top;
-    const sc = Math.min(mc.width / MAP_W, mc.height / MAP_H);
-    const ox = (mc.width - MAP_W * sc) / 2, oy = (mc.height - MAP_H * sc) / 2;
-    camRef.current.x = ((mx - ox) / sc) * TILE;
-    camRef.current.y = ((my - oy) / sc) * TILE;
-    setFollow(null);
+  const onMinimap = (e: React.MouseEvent) => {
+    const rect = (e.target as HTMLCanvasElement).getBoundingClientRect();
+    const mx = ((e.clientX - rect.left) / rect.width) * MAP_W;
+    const my = ((e.clientY - rect.top) / rect.height) * MAP_H;
+    const canvas = canvasRef.current!;
+    camRef.current.x = mx - canvas.width / camRef.current.z / 2;
+    camRef.current.y = my - canvas.height / camRef.current.z / 2;
   };
 
-  const focusPawn = (id: number) => {
-    const p = getPawn(game, id);
-    if (!p) return;
-    camRef.current.x = p.x * TILE;
-    camRef.current.y = p.y * TILE;
-    setSel({ kind: "pawn", id });
+  /* ---------- données dérivées ---------- */
+  const gm = gameRef.current;
+  const colonists = gm ? gm.pawns.filter((p) => p.team === "colony") : [];
+  const raiders = gm ? gm.pawns.filter((p) => p.team === "raider") : [];
+  const selPawn = sel !== null ? gm?.pawns.find((p) => p.id === sel) ?? null : null;
+  const isNight = gm ? gm.hour >= 20 || gm.hour < 7 : false;
+  const info = hover && gm ? tileInfo(gm, Math.max(0, Math.min(MAP_W - 1, hover.x)), Math.max(0, Math.min(MAP_H - 1, hover.y))) : null;
+
+  const afford = (id: string) => {
+    const def = BUILD_DEFS[id];
+    if (!gm) return false;
+    return Object.entries(def.cost).every(([r, n]) => gm.resources[r as Res] >= (n ?? 0));
   };
-
-  // ----- données UI -----
-  const colonists = game.pawns.filter((p) => p.team === "colony");
-  const raiders = game.pawns.filter((p) => p.team === "raider");
-  const selPawn = sel?.kind === "pawn" ? getPawn(game, sel.id) : null;
-  const selObj = sel?.kind === "obj" ? game.objects.get(sel.id) ?? null : null;
-  const season = seasonOf(dayOf(game));
-  const raidersCount = raiders.length;
-
-  const speedBtns: { v: number; Ic: typeof Pause; label: string }[] = [
-    { v: 0, Ic: Pause, label: "Pause" },
-    { v: 1, Ic: Play, label: "Vitesse 1" },
-    { v: 2, Ic: FastForward, label: "Vitesse 2" },
-    { v: 3, Ic: ChevronsRight, label: "Vitesse 3" },
-  ];
 
   return (
-    <div ref={wrapRef} className="relative h-screen w-screen overflow-hidden bg-soil-950">
-      <canvas
-        ref={canvasRef}
+    <div ref={wrapRef} className="fixed inset-0 select-none overflow-hidden bg-[#14181c] text-[#e8e2d0]">
+      <canvas ref={canvasRef}
         className="absolute inset-0 cursor-crosshair"
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerLeave={() => { hoverTileRef.current = null; hoverPawnRef.current = null; }}
+        style={{ imageRendering: "pixelated" }}
+        onMouseDown={onMouseDown} onMouseMove={onMouseMove} onMouseUp={stopMouse}
+        onMouseLeave={() => { stopMouse(); setHover(null); mouseRef.current.wx = -10; }}
         onWheel={onWheel}
         onContextMenu={(e) => {
           e.preventDefault();
-          mouseRef.current.painting = false;
+          mouseRef.current.paint = false;
           if (buildRef.current) setBuild(null);
           else setSel(null);
         }}
       />
 
-      {/* ===== barre supérieure ===== */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-2.5">
-        <div className="panel pointer-events-auto flex items-center gap-4 rounded-lg px-4 py-2">
-          <div>
-            <p className="font-display text-[15px] font-bold leading-tight text-ember-400">{game.colonyName}</p>
-            <p className="font-mono text-[11px] text-soil-300">
-              Jour {dayOf(game)} · {fmtTime(game)} · {season.name} · Richesse {game.wealth}
-            </p>
+      {/* ======== barre supérieure ======== */}
+      <div className="absolute left-0 right-0 top-0 z-20 flex h-[54px] items-center gap-2 border-b border-[#2e3238] bg-[#191c21f2] px-3 shadow-[0_4px_18px_rgba(0,0,0,0.4)]">
+        <div className="mr-1 flex items-center gap-2">
+          <svg width="26" height="26" viewBox="0 0 40 40" aria-hidden>
+            <path d="M20 3 33 12v14L20 37 7 26V12Z" fill="none" stroke="#e09f3e" strokeWidth="3" />
+            <path d="M20 11 27 16v8l-7 6-7-6v-8Z" fill="#e09f3e" opacity="0.85" />
+          </svg>
+          <div className="leading-tight">
+            <div className="font-display text-[14px] font-extrabold tracking-wide text-[#f2ead2]">{props.colonyName}</div>
+            <div className="text-[10px] text-[#8f8a7a]">{STORYTELLERS[props.storyteller].name} · {DIFFICULTIES[props.difficulty].label}</div>
           </div>
-          <div className="h-8 w-px bg-soil-700" />
-          <div className="flex items-center gap-2.5">
-            {RES_ORDER.map((r) => {
-              const Ic = RES_ICONS[r];
-              return (
-                <span key={r} className="chip" title={RES_INFO[r].label}>
-                  <Ic size={12} style={{ color: RES_INFO[r].color }} />
-                  <span className={game.resources[r] === 0 ? "text-blood-400" : ""}>{game.resources[r]}</span>
-                </span>
-              );
-            })}
-            <span className="chip" title="Population">
-              <Users size={12} className="text-soil-300" /> {colonists.length}
+        </div>
+
+        <div className="ml-2 flex items-center gap-1.5 rounded border border-[#33363d] bg-[#1e2126] px-2.5 py-1.5">
+          {isNight ? <Moon size={14} className="text-[#8fa8d8]" /> : <Sun size={14} className="text-[#e0b23e]" />}
+          <span className="font-display text-[12px] font-bold text-[#d8cfae]">
+            Jour {gm ? Math.floor(gm.day) + 1 : 1} · An {gm ? gm.year : 1} · {gm ? SEASONS[gm.season] : "Printemps"}
+          </span>
+          <span className="ml-1 text-[11px] tabular-nums text-[#8f8a7a]">{gm ? `${String(Math.floor(gm.hour)).padStart(2, "0")}h` : "08h"}</span>
+        </div>
+
+        <div className="ml-auto flex items-center gap-1.5">
+          {gm && RES_ORDER.map((r) => (
+            <div key={r} title={`${RES_INFO[r].label}`}
+              className="flex items-center gap-1.5 rounded border border-[#33363d] bg-[#1e2126] px-2 py-1.5">
+              <span className="inline-block h-2.5 w-2.5 rotate-45" style={{ background: RES_INFO[r].color }} />
+              <span className="font-display text-[13px] font-bold tabular-nums text-[#e8e2d0]">{gm.resources[r]}</span>
+            </div>
+          ))}
+          <div title="Savoir — alimente la recherche" className="flex items-center gap-1.5 rounded border border-[#4d4468] bg-[#241f30] px-2 py-1.5">
+            <FlaskConical size={13} className="text-[#b39ddb]" />
+            <span className="font-display text-[13px] font-bold tabular-nums text-[#d5c8f0]">{gm ? Math.floor(gm.research.points) : 0}</span>
+          </div>
+          <div title="Richesse de la colonie" className="flex items-center gap-1.5 rounded border border-[#33363d] bg-[#1e2126] px-2 py-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#8f8a7a]">Rich.</span>
+            <span className="font-display text-[13px] font-bold tabular-nums text-[#e0b23e]">{gm ? gm.wealth : 0}</span>
+          </div>
+        </div>
+
+        <div className="ml-2 flex items-center overflow-hidden rounded border border-[#33363d]">
+          <button title="Pause (Espace)" onClick={() => { sfx.play("click"); setPaused((p) => !p); }}
+            className={`h-9 w-9 ${paused ? "bg-[#e09f3e] text-[#1c1508]" : "bg-[#1e2126] text-[#a8a294] hover:text-[#e8e2d0]"}`}>
+            {paused ? <Play size={15} className="mx-auto" /> : <Pause size={15} className="mx-auto" />}
+          </button>
+          {[1, 2, 3].map((s) => (
+            <button key={s} title={`Vitesse ×${s} (touche ${s})`} onClick={() => { sfx.play("click"); setSpeed(s); setPaused(false); }}
+              className={`font-display flex h-9 w-10 items-center justify-center border-l border-[#33363d] text-[11px] font-extrabold ${
+                !paused && speed === s ? "bg-[#3a3f47] text-[#f2ead2]" : "bg-[#1e2126] text-[#a8a294] hover:text-[#e8e2d0]"}`}>
+              ×{s}
+            </button>
+          ))}
+        </div>
+
+        <button title="Son" onClick={() => { const on = toggleSound(); setSoundOn(on); }}
+          className="ml-1 flex h-9 w-9 items-center justify-center rounded border border-[#33363d] bg-[#1e2126] text-[#a8a294] hover:text-[#e8e2d0]">
+          {soundOn ? <Volume2 size={15} /> : <VolumeX size={15} />}
+        </button>
+        <button title="Aide" onClick={() => setShowHelp((v) => !v)}
+          className="flex h-9 w-9 items-center justify-center rounded border border-[#33363d] bg-[#1e2126] text-[#a8a294] hover:text-[#e8e2d0]">
+          <HelpCircle size={15} />
+        </button>
+      </div>
+
+      {/* ======== alerte raid ======== */}
+      {gm && raiders.length > 0 && (
+        <div className="pointer-events-none absolute left-1/2 top-[64px] z-20 -translate-x-1/2">
+          <div className="animate-pulse-fast flex items-center gap-2 rounded border border-[#d95d4a] bg-[#3a1512f0] px-4 py-2 shadow-[0_0_24px_rgba(217,93,74,0.5)]">
+            <Swords size={16} className="text-[#ff8a70]" />
+            <span className="font-display text-[13px] font-extrabold uppercase tracking-widest text-[#ffb4a0]">
+              Raid — {raiders.length} pillard{raiders.length > 1 ? "s" : ""}
             </span>
           </div>
         </div>
-
-        <div className="pointer-events-auto flex items-center gap-2">
-          {game.raidActive && (
-            <div className="alert-pulse flex items-center gap-2 rounded-lg border border-blood-500 bg-[#2a120e] px-3.5 py-2">
-              <Swords size={15} className="text-blood-400" />
-              <span className="font-display text-[13px] font-bold uppercase tracking-wider text-blood-400">
-                Raid · {raidersCount} assaillant{raidersCount > 1 ? "s" : ""}
-              </span>
-            </div>
-          )}
-          <div className="panel flex items-center gap-1 rounded-lg p-1">
-            {speedBtns.map(({ v, Ic, label }) => (
-              <button key={v} title={label}
-                className={`btn !border-0 !px-2 !py-1.5 ${game.speed === v ? "on" : ""}`}
-                onClick={() => { game.speed = v; sfx.play("click"); force(); }}>
-                <Ic size={14} />
-              </button>
-            ))}
-            <div className="mx-0.5 h-5 w-px bg-soil-700" />
-            <button className={`btn !border-0 !px-2 !py-1.5 ${muted ? "on" : ""}`} title="Son (M)" onClick={toggleMute}>
-              {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-            </button>
-            <button className="btn !border-0 !px-2 !py-1.5" title="Aide" onClick={() => setHelp((v) => !v)}>
-              <HelpCircle size={14} />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* ===== toast ===== */}
-      {toast && (
-        <div className="toast-in absolute left-1/2 top-16 z-30 rounded-md border border-ember-500/60 bg-[#241c0e]/95 px-4 py-2 font-display text-[13px] font-semibold text-ember-300 shadow-lg">
-          {toast}
+      )}
+      {gm && raiders.length === 0 && gm.day + 1.5 > gm.nextRaidDay && (
+        <div className="pointer-events-none absolute left-1/2 top-[64px] z-10 -translate-x-1/2 rounded border border-[#7a5a30] bg-[#2a2115e8] px-3 py-1.5 text-[11px] font-semibold text-[#e0b23e]">
+          Quelque chose se prépare à l'horizon…
         </div>
       )}
 
-      {/* ===== panneau colons ===== */}
-      <div className="absolute left-2.5 top-[70px] z-10 w-[218px] space-y-1.5 overflow-y-auto pr-0.5" style={{ maxHeight: "calc(100vh - 240px)" }}>
-        <p className="panel-title px-1">Colons</p>
-        {colonists.map((p) => {
-          const isSel = sel?.kind === "pawn" && sel.id === p.id;
-          return (
-            <button key={p.id} onClick={() => focusPawn(p.id)}
-              className={`panel block w-full rounded-lg px-2.5 py-2 text-left transition-colors ${isSel ? "!border-ember-500" : "hover:!border-soil-500"}`}>
-              <div className="flex items-center gap-2">
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-black/30 font-display text-[12px] font-bold text-black/70"
-                  style={{ background: p.color }}>
-                  {p.name[0]}
+      {/* ======== panneau colons (gauche, haut) ======== */}
+      <div className="absolute left-2.5 top-[70px] z-10 w-[224px] space-y-1.5 overflow-y-auto pr-0.5" style={{ maxHeight: "calc(100vh - 300px)" }}>
+        {colonists.map((p) => (
+          <button key={p.id} onClick={() => { setSel(p.id); setTab("colons"); sfx.play("click"); }}
+            className={`block w-full rounded border px-2.5 py-2 text-left transition-all ${
+              sel === p.id ? "border-[#e09f3e] bg-[#26221ae8]" : "border-[#2e3238] bg-[#1a1d22dd] hover:border-[#4a4f57]"}`}>
+            <div className="flex items-center justify-between gap-1">
+              <span className="font-display text-[13px] font-bold text-[#f2ead2]">{p.name}</span>
+              <span className="flex items-center gap-1 text-[10px] text-[#8f8a7a]">
+                {p.pregnant !== null && <Baby size={11} className="text-[#e8b6c7]" />}
+                {p.partnerId !== null && <Heart size={11} className="text-[#d97b6c]" />}
+                <span>{p.sex === "F" ? "♀" : "♂"} {Math.floor(p.age)} ans</span>
+              </span>
+            </div>
+            {p.age < 16 && <div className="text-[10px] font-semibold text-[#a8d878]">Enfant — ne travaille pas encore</div>}
+            <MoodBar mood={p.mood} />
+            <div className="mt-1 flex gap-1">
+              <MiniBar v={p.needs.energy} c="#e0b23e" label="Énergie" />
+              <MiniBar v={p.needs.food} c="#d98f4e" label="Satiété" />
+              <MiniBar v={p.needs.recreation} c="#8fb565" label="Détente" />
+            </div>
+            <div className="mt-1 truncate text-[10.5px] italic text-[#a8a294]">{p.stateLabel}</div>
+            <div className="mt-1 flex flex-wrap gap-1">
+              {p.traits.map((t) => (
+                <span key={t} title={TRAITS[t]?.desc} className="rounded-sm border border-[#3f444c] bg-[#23262d] px-1 py-px text-[9px] font-semibold uppercase tracking-wide text-[#9fb4c9]">
+                  {TRAITS[t]?.label ?? t}
                 </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[12px] font-semibold text-soil-100">{p.name}</span>
-                  <span className="block truncate font-mono text-[10px] text-soil-400">{p.stateLabel}</span>
-                </span>
-                <span className={`font-mono text-[11px] font-semibold ${p.mood > 0.6 ? "text-moss-400" : p.mood > 0.35 ? "text-ember-400" : "text-blood-400"}`}>
-                  {Math.round(p.mood * 100)}%
-                </span>
-              </div>
-              <div className="mt-1.5 grid grid-cols-3 gap-1">
-                <MiniBar v={p.needs.energy} c="#7ab2c6" />
-                <MiniBar v={p.needs.food} c="#e3b64f" />
-                <MiniBar v={p.needs.joy} c="#9ab465" />
-              </div>
-              {p.hp < p.maxHp && <div className="mt-1"><MiniBar v={p.hp / p.maxHp} c="#cf4f3f" /></div>}
-            </button>
-          );
-        })}
-        {raiders.length > 0 && (
-          <div className="panel rounded-lg border-blood-600/60 px-2.5 py-2">
-            <p className="flex items-center gap-1.5 font-mono text-[11px] text-blood-400">
-              <Skull size={12} /> {raiders.length} assaillant{raiders.length > 1 ? "s" : ""} sur la carte
-            </p>
+              ))}
+            </div>
+          </button>
+        ))}
+        {colonists.length === 0 && (
+          <div className="rounded border border-[#2e3238] bg-[#1a1d22dd] px-3 py-3 text-center text-[12px] text-[#8f8a7a]">
+            Plus personne… la colonie s'éteint.
           </div>
         )}
       </div>
 
-      {/* ===== panneau droit ===== */}
-      <div className="absolute right-2.5 top-[70px] z-10 flex w-[248px] flex-col gap-1.5" style={{ maxHeight: "calc(100vh - 250px)" }}>
-        <div className="panel flex rounded-lg p-1">
-          {([["build", "Construire", Hammer], ["prio", "Priorités", ListChecks]] as const).map(([id, label, Ic]) => (
+      {/* ======== onglets bas-gauche ======== */}
+      <div className="absolute bottom-2.5 left-2.5 z-10 w-[400px] max-w-[calc(100vw-16px)]">
+        <div className="flex gap-1">
+          {([["colons", "Colons", Users], ["construire", "Construire", Hammer], ["priorites", "Priorités", Swords], ["techno", "Techno", FlaskConical]] as [Tab, string, typeof Users][]).map(([id, label, Icon]) => (
             <button key={id} onClick={() => { setTab(id); sfx.play("click"); }}
-              className={`btn flex-1 !border-0 !py-1.5 !text-[11px] ${tab === id ? "on" : ""}`}>
-              <span className="flex items-center justify-center gap-1.5"><Ic size={12} /> {label}</span>
+              className={`flex h-9 items-center gap-1.5 rounded-t border border-b-0 px-3 text-[12px] font-bold transition-colors ${
+                tab === id ? "border-[#e09f3e] bg-[#23262d] text-[#e09f3e]" : "border-[#2e3238] bg-[#191c21cc] text-[#8f8a7a] hover:text-[#d8cfae]"}`}>
+              <Icon size={13} /> {label}
+              {id === "construire" && build && <span className="ml-1 rounded-sm bg-[#e09f3e] px-1 text-[9px] text-[#1c1508]">{BUILD_DEFS[build]?.short}</span>}
             </button>
           ))}
         </div>
-
-        <div className="panel overflow-y-auto rounded-lg p-2.5" style={{ maxHeight: "calc(100vh - 320px)" }}>
-          {sel && (selPawn || selObj) ? (
-            <SelInfo game={game} sel={sel} onClose={() => setSel(null)}
-              follow={follow} onFollow={(v) => setFollow(v)} onDemolish={(id) => { demolish(game, id); setSel(null); force(); }} />
-          ) : tab === "build" ? (
-            <BuildMenu build={build} game={game}
-              onPick={(bk) => { setBuild(build === bk ? null : bk); sfx.play("click"); }} />
-          ) : (
-            <PrioTable game={game} onToggle={() => force()} />
+        <div className="max-h-[248px] overflow-y-auto rounded rounded-tl-none border border-[#2e3238] bg-[#191c21f2] p-2.5 shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
+          {tab === "colons" && <ColonistsTab gm={gm} selPawn={selPawn} colonists={colonists} onSelect={setSel} />}
+          {tab === "construire" && (
+            <BuildTab gm={gm} build={build} demolishMode={demolishMode}
+              onBuild={(id) => { setBuild(build === id ? null : id); setDemolishMode(false); sfx.play("click"); }}
+              onDemolish={() => { setDemolishMode((v) => !v); setBuild(null); sfx.play("click"); }}
+              afford={afford} />
           )}
+          {tab === "priorites" && <PriorityTab colonists={colonists} />}
+          {tab === "techno" && gm && <TechTab gm={gm} />}
         </div>
       </div>
 
-      {/* ===== journal ===== */}
-      <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 w-[330px]">
-        <div className="space-y-1">
-          {game.log.slice(0, 6).map((l, i) => (
-            <div key={l.id} className={`log-in flex items-start gap-2 rounded-md border-l-2 bg-[#14110bd9] px-2.5 py-1.5 text-[11.5px] leading-snug ${
-              l.kind === "raid" ? "border-blood-500 text-blood-400 font-semibold"
-              : l.kind === "bad" ? "border-blood-600 text-soil-200"
-              : l.kind === "good" ? "border-moss-500 text-soil-200"
-              : "border-soil-600 text-soil-300"}`}
-              style={{ opacity: 1 - i * 0.13 }}>
-              <span className="mt-px shrink-0 font-mono text-[10px] text-soil-500">J{l.day} {l.time}</span>
-              <span>{l.text}</span>
-            </div>
-          ))}
+      {/* ======== droite : minimap + info + journal ======== */}
+      <div className="absolute bottom-2.5 right-2.5 top-[62px] z-10 flex w-[248px] flex-col gap-2">
+        <canvas ref={mmRef} width={180} height={180}
+          onMouseDown={onMinimap}
+          className="w-full cursor-pointer rounded border border-[#2e3238] bg-[#101318] shadow-[0_6px_18px_rgba(0,0,0,0.4)]"
+          style={{ aspectRatio: "1 / 1" }} />
+        {info && (
+          <div className="rounded border border-[#2e3238] bg-[#191c21f2] px-2.5 py-2 text-[11px] leading-relaxed">
+            <span className="font-semibold text-[#d8cfae]">{info.obj ?? info.terrain}</span>
+            {info.obj && <span className="text-[#8f8a7a]"> · {info.terrain}</span>}
+            {info.lines.map((l, i) => <div key={i} className="text-[#a8a294]">{l}</div>)}
+          </div>
+        )}
+        <div className="min-h-0 flex-1 overflow-hidden rounded border border-[#2e3238] bg-[#191c21f2] p-2">
+          <div className="font-display mb-1 text-[10px] font-bold uppercase tracking-[0.16em] text-[#8f8a7a]">Journal de la colonie</div>
+          <div className="flex flex-col-reverse gap-1 overflow-y-auto" style={{ maxHeight: "100%" }}>
+            {gm && [...gm.logs].reverse().slice(0, 14).map((l, i) => (
+              <div key={`${l.day}-${i}`} className="text-[11px] leading-snug">
+                <span className="tabular-nums text-[#5f5b50]">J{l.day} </span>
+                <span className={l.kind === "bad" ? "text-[#e08a76]" : l.kind === "good" ? "text-[#a8d878]" : "text-[#a8a294]"}>{l.msg}</span>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
 
-      {/* ===== minimap ===== */}
-      <div className="absolute bottom-2.5 right-2.5 z-10">
-        <div className="panel rounded-lg p-1.5">
-          <p className="panel-title mb-1 px-0.5">Carte</p>
-          <canvas ref={miniRef} width={184} height={127} onClick={onMiniClick}
-            className="cursor-pointer rounded border border-soil-700" />
-        </div>
-      </div>
-
-      {/* ===== mode construction : bandeau ===== */}
-      {build && (
-        <div className="pointer-events-none absolute bottom-2.5 left-1/2 z-20 -translate-x-1/2">
-          <div className="flex items-center gap-3 rounded-lg border border-ember-500/70 bg-[#241c0e]/95 px-4 py-2 shadow-xl">
-            <span className="font-display text-[13px] font-bold text-ember-300">{BUILD_DEFS[build].label}</span>
-            <span className="font-mono text-[11px] text-soil-300">
-              {BUILD_DEFS[build].paint ? "glissez pour tracer" : "cliquez pour poser"} · clic droit pour annuler
-            </span>
+      {/* ======== overlays ======== */}
+      {paused && !gm?.gameOver && !showHelp && (
+        <div className="pointer-events-none absolute inset-0 z-30 flex items-start justify-center bg-[#0c0e12a8] pt-[16vh]">
+          <div className="rounded border border-[#3a3d44] bg-[#191c21] px-8 py-4 text-center shadow-[0_12px_40px_rgba(0,0,0,0.6)]">
+            <div className="font-display text-2xl font-extrabold uppercase tracking-widest text-[#e09f3e]">Pause</div>
+            <div className="mt-1 text-[12px] text-[#a8a294]">Espace pour reprendre · le conteur patiente</div>
           </div>
         </div>
       )}
 
-      {/* ===== aide ===== */}
-      {help && (
-        <div className="absolute bottom-40 left-1/2 z-20 w-[400px] -translate-x-1/2">
-          <div className="panel fade-up rounded-xl p-4">
+      {showHelp && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#0c0e12cc] p-6" onClick={() => setShowHelp(false)}>
+          <div className="max-h-[80vh] w-[560px] overflow-y-auto rounded-md border border-[#3a3d44] bg-[#191c21] p-6" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
-              <p className="font-display text-sm font-bold text-soil-50">Guide du gouverneur</p>
-              <button className="btn !border-0 !px-1.5 !py-1" onClick={() => setHelp(false)}><X size={13} /></button>
+              <h2 className="font-display text-xl font-extrabold text-[#f2ead2]">Guide du gouverneur</h2>
+              <button onClick={() => setShowHelp(false)} className="text-[#8f8a7a] hover:text-[#e8e2d0]"><X size={18} /></button>
             </div>
-            <ul className="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11.5px] text-soil-300">
-              <li><b className="text-soil-100">Clic</b> — sélectionner</li>
-              <li><b className="text-soil-100">Glisser</b> — déplacer la vue</li>
-              <li><b className="text-soil-100">Molette</b> — zoomer</li>
-              <li><b className="text-soil-100">ZQSD / WASD</b> — caméra</li>
-              <li><b className="text-soil-100">Espace</b> — pause</li>
-              <li><b className="text-soil-100">1 · 2 · 3</b> — vitesse</li>
+            <ul className="mt-4 space-y-2.5 text-[13px] leading-relaxed text-[#a8a294]">
+              <li><b className="text-[#d8cfae]">Caméra</b> — glisser (clic gauche/milieu/droit), molette pour zoomer, ZQSD/WASD/flèches.</li>
+              <li><b className="text-[#d8cfae]">Construire</b> — onglet Construire, choisissez puis cliquez (ou tracez en glissant pour murs, sols, parcelles…). Clic droit pour annuler l'outil.</li>
+              <li><b className="text-[#d8cfae]">Zone de stockage</b> — tracez-la en premier : sans elle, rien n'est entreposé.</li>
+              <li><b className="text-[#d8cfae]">Priorités</b> — dans l'onglet Priorités, cochez ce que chaque colon accepte de faire.</li>
+              <li><b className="text-[#d8cfae]">Familles</b> — les adultes de bon moral tombent amoureux ; les enfants grandissent (16 ans ≈ 48 jours) puis travaillent.</li>
+              <li><b className="text-[#d8cfae]">Mémoire & ADN</b> — cliquez un colon pour lire ses traits, ses souvenirs et son moral.</li>
+              <li><b className="text-[#d8cfae]">Défense</b> — murs, portes, pièges et tourelles avant le premier raid. Les morts non enterrés pèsent sur les cœurs.</li>
+              <li><b className="text-[#d8cfae]">Technologies</b> — le savoir s'accumule chaque jour ; l'École double la recherche.</li>
+              <li><b className="text-[#d8cfae]">Raccourcis</b> — Espace : pause · 1/2/3 : vitesse · B : construire · Échap : annuler.</li>
             </ul>
-            <p className="mt-2.5 border-t border-soil-700 pt-2 text-[11.5px] leading-relaxed text-soil-400">
-              Premier réflexe : tracez une <b className="text-ember-400">zone de stockage</b> près du feu,
-              semez quelques <b className="text-ember-400">parcelles</b>, coupez des arbres et montez des murs
-              avant la première nuit de raid.
-            </p>
-            <button className="btn btn-acc mt-3 w-full !py-2" onClick={() => { setHelp(false); sfx.play("click"); }}>
-              Compris, au travail
-            </button>
           </div>
         </div>
       )}
 
-      {/* ===== fin de partie ===== */}
-      {game.gameOver && (
-        <div className="fade-in absolute inset-0 z-40 flex items-center justify-center bg-black/75">
-          <div className="panel fade-up w-[420px] rounded-xl p-6 text-center">
-            <Skull size={38} className="mx-auto text-blood-500" />
-            <h2 className="mt-3 font-display text-3xl font-extrabold text-soil-50">La colonie est tombée</h2>
-            <p className="mt-1 text-[13px] text-soil-300">
-              « {game.colonyName} » n'est plus qu'une histoire que l'on raconte au coin du feu.
+      {gm?.gameOver && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-[#0c0e12e0] p-6">
+          <div className="w-[460px] rounded-md border border-[#7a2e24] bg-[#1c1512] p-7 text-center shadow-[0_20px_60px_rgba(0,0,0,0.7)]">
+            <Skull size={40} className="mx-auto text-[#d95d4a]" />
+            <h2 className="font-display mt-3 text-3xl font-extrabold uppercase tracking-wider text-[#f2ead2]">La colonie s'éteint</h2>
+            <p className="mt-2 text-[13px] text-[#a8a294]">
+              Les Terres Brisées reprennent leurs droits au jour {gm.gameOver.day}.
             </p>
-            <div className="mt-4 grid grid-cols-3 gap-2">
-              {[
-                ["Jours", String(game.gameOver.day)],
-                ["Richesse", String(game.gameOver.wealth)],
-                ["Assaillants", String(game.gameOver.kills)],
-              ].map(([a, b]) => (
-                <div key={a} className="rounded-lg border border-soil-700 bg-soil-900 py-2.5">
-                  <p className="font-display text-xl font-bold text-ember-400">{b}</p>
-                  <p className="text-[10px] uppercase tracking-wider text-soil-400">{a}</p>
-                </div>
-              ))}
+            <div className="mt-5 grid grid-cols-3 gap-2">
+              <Stat label="Jours vécus" v={String(gm.gameOver.day)} />
+              <Stat label="Richesse" v={String(gm.gameOver.wealth)} />
+              <Stat label="Pillards repoussés" v={String(gm.gameOver.kills)} />
             </div>
-            <button className="btn btn-acc mt-5 w-full !py-2.5 font-display !text-sm font-bold" onClick={onExit}>
-              Écrire une nouvelle histoire
+            <button onClick={() => { sfx.play("click"); props.onExit(); }}
+              className="font-display mt-6 h-12 w-full rounded bg-[#e09f3e] text-sm font-extrabold uppercase tracking-wider text-[#1c1508] transition-colors hover:bg-[#f0b25b]">
+              Nouvelle colonie
             </button>
           </div>
         </div>
@@ -736,47 +637,149 @@ function GameView({ game, onExit }: { game: GameState; onExit: () => void }) {
   );
 }
 
-function MiniBar({ v, c }: { v: number; c: string }) {
+/* ============================================================ */
+function Stat(props: { label: string; v: string }) {
   return (
-    <div className="bar !h-[5px]">
-      <i style={{ width: `${Math.max(0, Math.min(100, v * 100))}%`, background: c }} />
+    <div className="rounded border border-[#3a3225] bg-[#241d15] px-2 py-2.5">
+      <div className="font-display text-lg font-extrabold text-[#e0b23e]">{props.v}</div>
+      <div className="mt-0.5 text-[10px] uppercase tracking-wider text-[#8f8a7a]">{props.label}</div>
     </div>
   );
 }
 
-// ============================ SOUS-PANNEAUX ============================
-
-function BuildMenu({ build, game, onPick }: { build: BuildKind | null; game: GameState; onPick: (b: BuildKind) => void }) {
-  const cats = ["ordres", "structures", "mobilier", "production", "defense"] as const;
+function MoodBar(props: { mood: number }) {
+  const c = props.mood > 65 ? "#8fb565" : props.mood > 35 ? "#e0b23e" : "#d95d4a";
   return (
-    <div className="space-y-3">
+    <div className="mt-1 h-[5px] w-full overflow-hidden rounded-sm bg-[#0e1013]">
+      <div className="h-full rounded-sm transition-all duration-500" style={{ width: `${props.mood}%`, background: c }} />
+    </div>
+  );
+}
+
+function MiniBar(props: { v: number; c: string; label: string }) {
+  return (
+    <div className="h-[4px] flex-1 overflow-hidden rounded-sm bg-[#0e1013]" title={props.label}>
+      <div className="h-full" style={{ width: `${Math.round(props.v * 100)}%`, background: props.c }} />
+    </div>
+  );
+}
+
+/* ---------- onglet Colons ---------- */
+function ColonistsTab(props: { gm: GameState | null; selPawn: Pawn | null; colonists: Pawn[]; onSelect: (id: number) => void }) {
+  const p = props.selPawn;
+  if (!p) {
+    return (
+      <div className="px-2 py-6 text-center text-[12px] leading-relaxed text-[#8f8a7a]">
+        Cliquez sur un colon (carte ou liste)<br />pour lire son histoire : âge, ADN, souvenirs, liens.
+      </div>
+    );
+  }
+  const partner = p.partnerId !== null ? props.colonists.find((c) => c.id === p.partnerId) : null;
+  const kids = props.colonists.filter((c) => c.parentIds.includes(p.id));
+  const mems = [...p.memories].sort((a, b) => b.age - a.age === 0 ? 0 : a.age - b.age).slice(0, 5);
+  const child = p.age < 16;
+  return (
+    <div>
+      <div className="flex items-baseline justify-between">
+        <div className="font-display text-[16px] font-extrabold text-[#f2ead2]">{p.name}</div>
+        <div className="text-[11px] text-[#8f8a7a]">{p.sex === "F" ? "Femme" : "Homme"} · {Math.floor(p.age)} ans {child && "(enfant)"}</div>
+      </div>
+      <div className="mt-0.5 text-[11px] text-[#a8a294]">
+        Tempérament {p.personality.temperament} · Moral <b className={p.mood > 65 ? "text-[#a8d878]" : p.mood > 35 ? "text-[#e0b23e]" : "text-[#e08a76]"}>{p.mood}</b>
+      </div>
+      <MoodBar mood={p.mood} />
+      <div className="mt-2 flex flex-wrap gap-1">
+        {p.traits.map((t) => (
+          <span key={t} title={TRAITS[t]?.desc} className="rounded-sm border border-[#4d4468] bg-[#241f30] px-1.5 py-0.5 text-[10px] font-semibold text-[#d5c8f0]">
+            {TRAITS[t]?.label}
+          </span>
+        ))}
+      </div>
+      {(partner || kids.length > 0 || p.pregnant !== null) && (
+        <div className="mt-2 space-y-0.5 text-[11.5px] text-[#a8a294]">
+          {partner && <div className="flex items-center gap-1.5"><Heart size={11} className="text-[#d97b6c]" /> En couple avec <b className="text-[#d8cfae]">{partner.name}</b></div>}
+          {p.pregnant !== null && <div className="flex items-center gap-1.5"><Baby size={11} className="text-[#e8b6c7]" /> Enceinte — encore {Math.ceil(p.pregnant)} jours</div>}
+          {kids.length > 0 && <div className="flex items-center gap-1.5"><Baby size={11} className="text-[#a8d878]" /> Parent de {kids.map((k) => k.name).join(", ")}</div>}
+        </div>
+      )}
+      <div className="font-display mt-3 text-[10px] font-bold uppercase tracking-[0.16em] text-[#8f8a7a]">Souvenirs</div>
+      <div className="mt-1 space-y-1">
+        {mems.length === 0 && <div className="text-[11px] italic text-[#5f5b50]">Rien à signaler pour l'instant.</div>}
+        {mems.map((m, i) => {
+          const fade = Math.max(0, 1 - m.age / m.dur);
+          return (
+            <div key={i} className="flex items-center justify-between gap-2 rounded-sm border border-[#262a30] bg-[#1e2126] px-2 py-1 text-[11px]" style={{ opacity: 0.45 + fade * 0.55 }}>
+              <span className="text-[#c9c2ae]">{m.text}</span>
+              <span className={`shrink-0 font-bold tabular-nums ${m.mood >= 0 ? "text-[#a8d878]" : "text-[#e08a76]"}`}>{m.mood >= 0 ? "+" : ""}{Math.round(m.mood * fade)}</span>
+            </div>
+          );
+        })}
+      </div>
+      {!child && (
+        <>
+          <div className="font-display mt-3 text-[10px] font-bold uppercase tracking-[0.16em] text-[#8f8a7a]">Compétences</div>
+          <div className="mt-1 grid grid-cols-3 gap-1">
+            {SKILL_ORDER.map((sk) => <SkillCell key={sk} k={sk} p={p} />)}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function SkillCell(props: { k: SkillKey; p: Pawn }) {
+  const lv = props.p.skills[props.k].level;
+  return (
+    <div className="rounded-sm border border-[#262a30] bg-[#1e2126] px-1.5 py-1 text-[10px]">
+      <div className="truncate text-[#8f8a7a] capitalize">{props.k}</div>
+      <div className={`font-display text-[13px] font-extrabold ${lv > 0 ? "text-[#e0b23e]" : "text-[#4a4f57]"}`}>{lv > 0 ? lv : "—"}</div>
+    </div>
+  );
+}
+
+/* ---------- onglet Construire ---------- */
+function BuildTab(props: {
+  gm: GameState | null; build: string | null; demolishMode: boolean;
+  onBuild: (id: string) => void; onDemolish: () => void; afford: (id: string) => boolean;
+}) {
+  const cats: BuildCat[] = ["structures", "defense", "vie", "production", "merveilles"];
+  return (
+    <div>
+      <div className="mb-2 flex items-center gap-2">
+        <button onClick={props.onDemolish}
+          className={`flex h-8 items-center gap-1.5 rounded border px-2.5 text-[11px] font-bold transition-colors ${
+            props.demolishMode ? "border-[#d95d4a] bg-[#3a1512] text-[#ff9d86]" : "border-[#33363d] bg-[#1e2126] text-[#a8a294] hover:text-[#e8e2d0]"}`}>
+          <X size={12} /> Démolir / Annuler
+        </button>
+        <span className="text-[10.5px] text-[#5f5b50]">Clic droit : quitter l'outil · glisser pour tracer</span>
+      </div>
       {cats.map((cat) => (
-        <div key={cat}>
-          <p className="panel-title mb-1.5">{CAT_LABELS[cat]}</p>
-          <div className="space-y-1.5">
-            {(Object.keys(BUILD_DEFS) as BuildKind[]).filter((bk) => BUILD_DEFS[bk].cat === cat).map((bk) => {
-              const def = BUILD_DEFS[bk];
-              const Ic = BUILD_ICONS[bk];
-              const afford = affordCost(game, def.cost);
+        <div key={cat} className="mb-2.5">
+          <div className="font-display mb-1 text-[10px] font-bold uppercase tracking-[0.16em] text-[#8f8a7a]">{CAT_LABELS[cat]}</div>
+          <div className="grid grid-cols-5 gap-1">
+            {BUILD_ORDER.filter((id) => BUILD_DEFS[id].cat === cat).map((id) => {
+              const def = BUILD_DEFS[id];
+              const unlocked = props.gm ? techUnlocked(props.gm, def.tech) : false;
+              const ok = unlocked && props.afford(id);
+              const active = props.build === id;
+              const techName = TECHS.find((t) => t.id === def.tech)?.name ?? "";
               return (
-                <button key={bk} className={`build-btn ${build === bk ? "active" : ""}`} onClick={() => onPick(bk)} title={def.desc}>
-                  <span className="flex w-full items-center gap-2">
-                    <Ic size={14} className={afford ? "text-ember-400" : "text-blood-400"} />
-                    <span className="flex-1 text-[12px] font-semibold">{def.label}</span>
-                    <span className="flex items-center gap-1.5">
-                      {Object.entries(def.cost).map(([r, n]) => {
-                        const RI = RES_ICONS[r as Res];
-                        const enough = game.resources[r as Res] >= (n as number);
-                        return (
-                          <span key={r} className={`flex items-center gap-0.5 font-mono text-[10.5px] ${enough ? "text-soil-300" : "text-blood-400"}`}>
-                            <RI size={10} /> {n as number}
-                          </span>
-                        );
-                      })}
-                      {Object.keys(def.cost).length === 0 && <span className="font-mono text-[10.5px] text-soil-500">gratuit</span>}
-                    </span>
+                <button key={id} onClick={() => unlocked && props.onBuild(id)}
+                  title={`${def.name} — ${def.desc}${unlocked ? "" : ` (nécessite ${techName})`}`}
+                  className={`relative flex h-[52px] flex-col items-center justify-center gap-0.5 rounded border px-1 transition-all ${
+                    active ? "border-[#e09f3e] bg-[#2b2517] shadow-[0_0_10px_rgba(224,159,62,0.35)]"
+                    : ok ? "border-[#33363d] bg-[#1e2126] hover:border-[#5a5f68] hover:bg-[#23262d]"
+                    : "border-[#262a30] bg-[#191c21] opacity-55"}`}>
+                  <span className={`font-display text-[10px] font-bold leading-tight ${active ? "text-[#e09f3e]" : "text-[#d8cfae]"}`}>{def.short}</span>
+                  <span className="flex flex-wrap justify-center gap-x-1 text-[8.5px] leading-none text-[#8f8a7a]">
+                    {Object.entries(def.cost).length === 0 && "gratuit"}
+                    {Object.entries(def.cost).map(([r, n]) => (
+                      <span key={r} style={{ color: RES_INFO[r as Res].color }}>{n} {RES_INFO[r as Res].label.slice(0, 3).toLowerCase()}.</span>
+                    ))}
                   </span>
-                  <span className="text-[10.5px] leading-snug text-soil-400">{def.desc}</span>
+                  {!unlocked && (
+                    <span className="absolute right-1 top-1 text-[#8f8a7a]"><Lock size={10} /></span>
+                  )}
                 </button>
               );
             })}
@@ -787,177 +790,111 @@ function BuildMenu({ build, game, onPick }: { build: BuildKind | null; game: Gam
   );
 }
 
-function PrioTable({ game, onToggle }: { game: GameState; onToggle: () => void }) {
-  const cols = game.pawns.filter((p) => p.team === "colony");
+/* ---------- onglet Priorités ---------- */
+function PriorityTab(props: { colonists: Pawn[] }) {
   return (
-    <div>
-      <p className="mb-2 text-[11px] leading-snug text-soil-400">
-        Cochez les tâches autorisées pour chaque colon. Un colon ne fera jamais une tâche décochée.
-      </p>
-      <table className="w-full border-separate" style={{ borderSpacing: "2px" }}>
+    <div className="overflow-x-auto">
+      <table className="w-full border-collapse text-[11px]">
         <thead>
           <tr>
-            <th />
-            {cols.map((p) => (
-              <th key={p.id} className="pb-1">
-                <span className="mx-auto flex h-6 w-6 items-center justify-center rounded-full border border-black/30 font-display text-[10px] font-bold text-black/70"
-                  style={{ background: p.color }} title={p.name}>
-                  {p.name[0]}
-                </span>
+            <th className="pb-1.5 pr-2 text-left font-semibold text-[#8f8a7a]">Colon</th>
+            {WORK_ORDER.map((w) => (
+              <th key={w} className="px-0.5 pb-1.5 text-center font-semibold" style={{ color: WORK_INFO[w].color }}>
+                {WORK_INFO[w].label.slice(0, 5)}.
               </th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {WORK_ORDER.map((wk) => (
-            <tr key={wk}>
-              <td className="pr-1.5">
-                <span className="flex items-center gap-1.5 text-[11px] font-medium text-soil-200">
-                  <span className="h-2 w-2 rounded-sm" style={{ background: WORK_INFO[wk].color }} />
-                  {WORK_INFO[wk].label}
-                </span>
-              </td>
-              {cols.map((p) => (
-                <td key={p.id} className="text-center">
-                  <button
-                    onClick={() => { p.works[wk] = !p.works[wk]; sfx.play("click"); onToggle(); }}
-                    className={`h-6 w-8 rounded border transition-colors ${p.works[wk] ? "border-moss-500 bg-moss-600" : "border-soil-700 bg-soil-900"}`}
-                    title={`${p.name} : ${WORK_INFO[wk].label}`}
-                  />
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function SelInfo(props: {
-  game: GameState; sel: NonNullable<Sel>; onClose: () => void;
-  follow: number | null; onFollow: (v: number | null) => void;
-  onDemolish: (id: number) => void;
-}) {
-  const { game, sel } = props;
-  if (sel.kind === "pawn") {
-    const p = getPawn(game, sel.id);
-    if (!p) return null;
-    if (p.team === "raider") {
-      return (
-        <div>
-          <Header title={p.name} sub="Assaillant" onClose={props.onClose} />
-          <div className="mt-2"><LabeledBar label="Santé" v={p.hp / p.maxHp} c="#cf4f3f" txt={`${Math.ceil(p.hp)} / ${p.maxHp}`} /></div>
-          <p className="mt-2 text-[11.5px] leading-snug text-soil-400">Venu piller votre colonie. Vos colons armés et vos tourelles s'en chargeront.</p>
-        </div>
-      );
-    }
-    return (
-      <div>
-        <Header title={p.name} sub={p.stateLabel} onClose={props.onClose} />
-        <div className="mt-2 space-y-1.5">
-          <LabeledBar label="Santé" v={p.hp / p.maxHp} c="#cf4f3f" txt={`${Math.ceil(p.hp)} / ${p.maxHp}`} />
-          <LabeledBar label="Énergie" v={p.needs.energy} c="#7ab2c6" />
-          <LabeledBar label="Satiété" v={p.needs.food} c="#e3b64f" />
-          <LabeledBar label="Détente" v={p.needs.joy} c="#9ab465" />
-        </div>
-        <p className="mt-2 flex items-center gap-1.5 text-[12px] font-semibold text-soil-100">
-          Moral :
-          <span className={p.mood > 0.6 ? "text-moss-400" : p.mood > 0.35 ? "text-ember-400" : "text-blood-400"}>
-            {Math.round(p.mood * 100)} %
-          </span>
-        </p>
-        <p className="panel-title mt-3">Compétences</p>
-        <div className="mt-1.5 space-y-1">
-          {SKILL_ORDER.map((sk) => {
-            const lvl = skillLevel(p.xp[sk]);
-            const next = 12 * (lvl + 1) * (lvl + 1);
-            const prev = 12 * lvl * lvl;
-            const frac = lvl >= 20 ? 1 : (p.xp[sk] - prev) / (next - prev);
+          {props.colonists.map((p) => {
+            const child = p.age < 16;
             return (
-              <div key={sk} className="flex items-center gap-2">
-                <span className="w-[86px] text-[11px] text-soil-300">{SKILL_LABELS[sk]}</span>
-                <span className="w-5 text-center font-mono text-[11px] font-semibold text-ember-400">{lvl}</span>
-                <div className="bar flex-1"><i style={{ width: `${frac * 100}%`, background: "#8a7a55" }} /></div>
-              </div>
+              <tr key={p.id} className="border-t border-[#262a30]">
+                <td className="py-1 pr-2">
+                  <span className="font-display font-bold text-[#d8cfae]">{p.name}</span>
+                  {child && <span className="ml-1 text-[9px] text-[#a8d878]">enfant</span>}
+                </td>
+                {WORK_ORDER.map((w) => (
+                  <td key={w} className="px-0.5 py-1 text-center">
+                    <button
+                      disabled={child}
+                      onClick={() => { p.works[w] = !p.works[w]; sfx.play("click"); }}
+                      className={`mx-auto block h-[18px] w-[26px] rounded-sm border transition-all ${child ? "cursor-not-allowed border-[#262a30] bg-[#191c21]" :
+                        p.works[w] ? "border-transparent" : "border-[#33363d] bg-[#191c21] hover:border-[#5a5f68]"}`}
+                      style={p.works[w] && !child ? { background: WORK_INFO[w].color, boxShadow: `0 0 8px ${WORK_INFO[w].color}55` } : undefined}
+                      title={`${p.name} — ${WORK_INFO[w].label}`}
+                    />
+                  </td>
+                ))}
+              </tr>
             );
           })}
-        </div>
-        <div className="mt-3 flex gap-1.5">
-          <button className={`btn flex-1 !py-1.5 !text-[11px] ${props.follow === p.id ? "on" : ""}`}
-            onClick={() => props.onFollow(props.follow === p.id ? null : p.id)}>
-            {props.follow === p.id ? "Ne plus suivre" : "Suivre"}
-          </button>
-        </div>
-        {p.hp < p.maxHp - 10 && (
-          <p className="mt-2 flex items-center gap-1.5 text-[11px] text-soil-400">
-            <HeartPulse size={12} className="text-blood-400" /> Blessé — dort et se soigne ; un soigneur avec des herbes accélère tout.
-          </p>
-        )}
-      </div>
-    );
-  }
-  const o = game.objects.get(sel.id);
-  if (!o) return null;
-  const def = BUILD_DEFS[o.kind as BuildKind];
-  return (
-    <div>
-      <Header title={objLabel(o)} sub={o.bp ? "Chantier en cours" : def ? "Construction" : "Ressource naturelle"} onClose={props.onClose} />
-      {o.maxHp > 1 && (
-        <div className="mt-2"><LabeledBar label="Solidité" v={o.hp / o.maxHp} c="#8a7a55" txt={`${Math.ceil(o.hp)} / ${o.maxHp}`} /></div>
-      )}
-      {o.bp && (
-        <>
-          <div className="mt-1.5"><LabeledBar label="Progression" v={o.bp.progress / o.bp.total} c="#e09f3e" txt={`${Math.floor((o.bp.progress / o.bp.total) * 100)} %`} /></div>
-          <p className="mt-2 text-[11px] text-soil-400">Un colon avec la tâche « Construction » activée viendra bâtir.</p>
-        </>
-      )}
-      {o.kind === "plot" && !o.bp && (
-        <p className="mt-2 text-[11.5px] leading-snug text-soil-400">
-          {o.plotState === 0 && "Un agriculteur sèmera ici. La croissance dépend des saisons."}
-          {o.plotState === 1 && `Croissance : ${Math.floor((o.growth ?? 0) * 100)} %. Récolte à maturité.`}
-          {o.plotState === 2 && "Récolte prête ! Un agriculteur va ramasser les pommes de terre."}
-        </p>
-      )}
-      {(o.bp || def) && (
-        <button className="btn danger mt-3 w-full !py-1.5 !text-[11px]" onClick={() => props.onDemolish(o.id)}>
-          <span className="flex items-center justify-center gap-1.5"><X size={12} /> {o.bp ? "Annuler le chantier (remboursé)" : "Démolir"}</span>
-        </button>
-      )}
-      {!o.bp && !def && (
-        <p className="mt-2 text-[11.5px] leading-snug text-soil-400">
-          {o.kind === "tree" && "Bois à couper — activez la tâche « Bûcheron »."}
-          {o.kind === "rock" && "Pierre à miner — tâche « Minage »."}
-          {o.kind === "steel" && "Vestige métallique — de l'acier pour les tourelles."}
-          {o.kind === "bush" && (o.hasBerries ? "Des baies à cueillir… ou à manger sur pied." : "Épuisé — les baies repousseront.")}
-          {o.kind === "flower" && (o.hasBerries ? "Herbes médicinales en fleur." : "Fanées — repousseront plus tard.")}
-          {o.kind === "item" && "En attente d'un transporteur vers la zone de stockage."}
-        </p>
-      )}
+        </tbody>
+      </table>
+      <p className="mt-2 text-[10.5px] leading-relaxed text-[#5f5b50]">
+        Un colon ne fait que ce qu'il accepte. Les enfants jouent, apprennent (surtout avec une École) et grandissent.
+      </p>
     </div>
   );
 }
 
-function Header({ title, sub, onClose }: { title: string; sub: string; onClose: () => void }) {
-  return (
-    <div className="flex items-start justify-between gap-2">
-      <div>
-        <p className="font-display text-[14px] font-bold leading-tight text-soil-50">{title}</p>
-        <p className="font-mono text-[10.5px] text-soil-400">{sub}</p>
-      </div>
-      <button className="btn !border-0 !px-1.5 !py-1" onClick={onClose} title="Fermer"><X size={13} /></button>
-    </div>
-  );
-}
-
-function LabeledBar({ label, v, c, txt }: { label: string; v: number; c: string; txt?: string }) {
+/* ---------- onglet Techno ---------- */
+function TechTab(props: { gm: GameState }) {
+  const { gm } = props;
   return (
     <div>
-      <div className="mb-0.5 flex justify-between text-[10.5px]">
-        <span className="text-soil-400">{label}</span>
-        <span className="font-mono text-soil-300">{txt ?? `${Math.round(Math.max(0, Math.min(1, v)) * 100)} %`}</span>
+      <div className="mb-2 flex items-center justify-between rounded border border-[#4d4468] bg-[#241f30] px-2.5 py-1.5 text-[11.5px]">
+        <span className="text-[#b3a6d8]">Savoir accumulé</span>
+        <span className="font-display text-[14px] font-extrabold text-[#d5c8f0]">{Math.floor(gm.research.points)} pts</span>
       </div>
-      <div className="bar"><i style={{ width: `${Math.max(0, Math.min(100, v * 100))}%`, background: c }} /></div>
+      <div className="space-y-1.5">
+        {TECHS.map((t, i) => {
+          const done = gm.research.done.includes(t.id);
+          const current = gm.research.current === t.id;
+          const reqOk = !t.req || gm.research.done.includes(t.req);
+          const available = !done && reqOk;
+          return (
+            <div key={t.id} className={`rounded border p-2 transition-colors ${
+              done ? "border-[#3f7d5c] bg-[#17241c]" : current ? "border-[#e09f3e] bg-[#2b2517]" : "border-[#2e3238] bg-[#1e2126]"}`}>
+              <div className="flex items-center gap-2">
+                <div className="font-display flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-[#4a4f57] text-[10px] font-extrabold text-[#8f8a7a]">{i + 1}</div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline gap-2">
+                    <span className={`font-display text-[13px] font-extrabold ${done ? "text-[#a8d878]" : "text-[#f2ead2]"}`}>{t.name}</span>
+                    <span className="text-[10px] text-[#8f8a7a]">{t.cost} pts de savoir</span>
+                  </div>
+                  <div className="truncate text-[10.5px] text-[#8f8a7a]">{t.desc}</div>
+                </div>
+                {done && <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-[#a8d878]">Acquise</span>}
+                {current && (
+                  <div className="w-[90px] shrink-0">
+                    <div className="h-[6px] overflow-hidden rounded-sm bg-[#0e1013]">
+                      <div className="h-full bg-[#e09f3e] transition-all" style={{ width: `${Math.min(100, (gm.research.points / t.cost) * 100)}%` }} />
+                    </div>
+                    <div className="mt-0.5 text-center text-[9px] text-[#e0b23e]">en cours…</div>
+                  </div>
+                )}
+                {available && !current && (
+                  <button onClick={() => { startResearch(gm, t.id); sfx.play("ui"); }}
+                    className="font-display shrink-0 rounded bg-[#e09f3e] px-2.5 py-1 text-[10.5px] font-extrabold uppercase tracking-wide text-[#1c1508] transition-colors hover:bg-[#f0b25b]">
+                    Chercher
+                  </button>
+                )}
+                {!reqOk && !done && <Lock size={13} className="shrink-0 text-[#4a4f57]" />}
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {t.unlocks.map((u) => (
+                  <span key={u} title={BUILD_DEFS[u]?.desc}
+                    className={`rounded-sm border px-1.5 py-0.5 text-[9.5px] font-semibold ${done ? "border-[#3f7d5c] text-[#a8d878]" : "border-[#33363d] text-[#8f8a7a]"}`}>
+                    {BUILD_DEFS[u]?.short ?? u}
+                  </span>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <p className="mt-2 text-[10.5px] text-[#5f5b50]">Le savoir progresse chaque jour (2 + 0,7 par adulte ; ×2 avec une École).</p>
     </div>
   );
 }
