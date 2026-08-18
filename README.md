@@ -4,7 +4,8 @@ Un jeu de gestion de colonie inspiré de RimWorld, jouable entièrement dans le 
 Fondez un camp, gérez des colons dotés d'un **ADN**, de **traits de caractère**, d'une **mémoire**
 et d'un **âge**, chassez la faune en suivant ses **traces**, explorez une carte de **512×512 cases**
 couverte de **brouillard de guerre**, exploitez des **mines** (5 roches + 5 minerais),
-forgez des **outils**, faites pousser des **familles**… et survivez aux hivers.
+forgez des **outils** et des **moyens de transport** (sac à dos, chariot, camion, **train**),
+tracez des **chemins, routes et rails**, faites pousser des **familles**… et survivez aux hivers.
 
 ---
 
@@ -12,7 +13,8 @@ forgez des **outils**, faites pousser des **familles**… et survivez aux hivers
 
 | Catégorie | Contenu |
 |---|---|
-| ⏱ Temps | 1 jour = 2 min réelles, vitesses ×1/×2/×3/×6, pause |
+| ⏱ Temps | 1 jour = 2 h réelles (jour 1 h 40 + nuit 20 min), vitesses ×1/×2/×3/×6, pause |
+| 🚀 Rythme | Colons 5× plus rapides, travaux 5× plus vite, besoins qui baissent très lentement |
 | 🧬 ADN & caractère | 16 traits génétiques transmissibles, 4 tempéraments, mémoire qui s'estompe |
 | 👶 Âge & familles | Couples, grossesses, enfants qui grandissent et **héritent de l'XP des parents** |
 | 🗺 Monde | Carte 512×512, forêts denses, champs de roche, brouillard de guerre |
@@ -20,7 +22,9 @@ forgez des **outils**, faites pousser des **familles**… et survivez aux hivers
 | 🐾 Chasse | 5 animaux (lièvre, daim, sanglier, loup, ours), traces au sol qui s'estompent |
 | ⛏ Ressources | Bois, repas, 5 types de pierres, 5 minerais régionaux, acier |
 | 🔨 Outils | 5 outils forgeables qui accélèrent coupe, minage, construction, agriculture |
-| 🏗 Construction | 34 bâtiments + arbre de 5 technologies |
+| 🛤 Voies | Chemins (+60 %), routes (+120 %), rails (+200 %) : on y circule vite **sans se fatiguer** |
+| 🚂 Transport | Sacs à dos, chariots, camions (jusqu'à 160 unités/voyage) et **trains autonomes** entre les gares reliées par des rails |
+| 🏗 Construction | 38 bâtiments + arbre de 5 technologies |
 | 📦 Économie | Entrepôt améliorable (300 → 600 → 1000), richesse, chronique |
 
 ---
@@ -145,7 +149,7 @@ Puis ouvrez http://localhost:3000.
 | Annuler un outil / quitter | Clic droit ou Échap |
 | Pause · Vitesses | Espace · touches 1 / 2 / 3 / 4 |
 | Rappeler les colons au camp | Bouton **Rappeler** (barre du haut) |
-| Forger un outil | Onglet **Construire** → bandeau « Forge » (nécessite une forge construite) |
+| Forger un outil / un moyen de transport | Onglet **Construire** → bandeaux « Forge — outils » et « Forge — transports » (nécessite une forge construite) |
 
 ### Le cercle de la vie (règles essentielles)
 
@@ -163,6 +167,11 @@ Puis ouvrez http://localhost:3000.
    d'une part des compétences de leurs parents, et deviennent adultes à 16 ans.
 9. **Forêts et roche** : les arbres repoussent seuls (plantez aussi des pousses !), les champs de
    roche cachent des filons de minerai au cœur.
+10. **Voies de circulation** : tracez des chemins, routes ou rails entre le camp et vos zones de
+    récolte — on s'y déplace jusqu'à 3× plus vite et **presque sans fatigue**.
+11. **Transport** : forgez un sac à dos (25 u.), un chariot (70 u.) ou un camion (160 u.) pour
+    augmenter la charge par voyage. Avec deux **gares** reliées par des rails et une **locomotive**,
+    un train fait la navette tout seul.
 
 ---
 
@@ -186,6 +195,18 @@ git push -u origin main
   ou configurez une clé SSH.
 - Sous Windows, **GitHub Desktop** fait tout ceci sans ligne de commande.
 - Le dossier `node_modules` et `dist` sont déjà exclus (`.gitignore`) : seul le code source est publié.
+
+### 🔄 Mettre à jour le dépôt après une modification
+
+Le dépôt existe déjà et le `remote` est configuré ? Trois commandes suffisent :
+
+```bash
+git add .
+git commit -m "Nouveautés : transport, chemins/routes/rails, trains, rythme ×5"
+git push
+```
+
+Sous GitHub Desktop : bouton **Commit** puis **Push origin**.
 
 ### 🌍 Option : jouer en ligne via GitHub Pages
 
