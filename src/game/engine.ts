@@ -520,7 +520,7 @@ function findJob(s: GameState, p: Pawn) {
   }
 
   // — sommeil —
-  if (p.needs.energy < 0.4 || (s.hour >= 22 || s.hour < 6)) {
+  if (p.needs.energy < 0.4 || (s.hour >= 22 || s.hour < 2)) {
     const bed = freeBed(s);
     if (bed && goto(s, p, bed.x, bed.y)) { p.job = { type: "sleep", bedId: bed.id }; p.stateLabel = "Va dormir"; return; }
     if (p.needs.energy < 0.3) { p.job = { type: "sleep", bedId: null }; p.path = null; p.stateLabel = "Dort à la belle étoile"; return; }
@@ -950,7 +950,7 @@ export function upgradeAt(s: GameState, x: number, y: number): "ok" | string {
 
 /* ============================ Colon ============================ */
 function updateColonist(s: GameState, p: Pawn, dtSim: number, simMin: number) {
-  const isNight = s.hour >= 21 || s.hour < 6;
+  const isNight = s.hour >= 22 || s.hour < 2;
   const child = p.age < ADULT_AGE;
 
   // hors territoire (camp détruit, territoire réduit) : retourner au camp en suivant ses traces
@@ -961,14 +961,14 @@ function updateColonist(s: GameState, p: Pawn, dtSim: number, simMin: number) {
     if (goto(s, p, c.x, c.y)) { p.job = { type: "retreat" }; p.stateLabel = "Suit ses traces vers le camp"; }
   }
 
-  // besoins — drain lent : survivre est possible même sans rien faire
-  let energyDrain = 0.0005;
+  // besoins — drain très lent (÷4) : les colons vivent au rythme paisible de la colonie
+  let energyDrain = 0.000125;
   if (isNight && hasTrait(p, "noctambule")) energyDrain *= 0.5;
   if (child) energyDrain *= 1.15;
   p.needs.energy = clamp(p.needs.energy - energyDrain * simMin, 0, 1);
-  const foodDrain = (child ? 0.0004 : 0.0003) * (tMod(p, "foodDrain") || 1);
+  const foodDrain = (child ? 0.0001 : 0.000075) * (tMod(p, "foodDrain") || 1);
   p.needs.food = clamp(p.needs.food - foodDrain * simMin, 0, 1);
-  p.needs.recreation = clamp(p.needs.recreation - (child ? 0.0006 : 0.0004) * simMin, 0, 1);
+  p.needs.recreation = clamp(p.needs.recreation - (child ? 0.00015 : 0.0001) * simMin, 0, 1);
 
   // guérison
   p.hp = clamp(p.hp + 0.0022 * s.fx.heal * simMin, 0, p.maxHp);
@@ -1080,7 +1080,7 @@ function updateColonist(s: GameState, p: Pawn, dtSim: number, simMin: number) {
           if (!bed.sleepers.includes(p.id)) bed.sleepers.push(p.id);
         }
       }
-      if (p.needs.energy > 0.96 || (s.hour >= 7 && s.hour < 21 && p.needs.energy > 0.5)) {
+      if (p.needs.energy > 0.96 || (s.hour >= 2 && s.hour < 22 && p.needs.energy > 0.5)) {
         if (job.bedId !== null) {
           const bed = s.objects.get(job.bedId);
           if (bed?.sleepers) bed.sleepers = bed.sleepers.filter((i) => i !== p.id);
@@ -1443,7 +1443,7 @@ function updateFamilies(s: GameState, simMin: number) {
     }
   }
 
-  if (s.hour >= 22 || s.hour < 5) {
+  if (s.hour >= 22 || s.hour < 2) {
     if (s.pawns.filter((p) => p.team === "colony").length < POP_CAP) {
       for (const p of s.pawns) {
         if (p.team !== "colony" || p.dead || p.sex !== "F" || !isAdult(p) || p.pregnant !== null || p.partnerId === null) continue;
@@ -1599,10 +1599,17 @@ function regenNature(s: GameState, simMin: number) {
 
 /* ============================ Boucle principale ============================ */
 const SPEEDS = [1, 2, 3, 6];
+/**
+ * Échelle du temps : 1 journée = 2 h réelles à vitesse ×1
+ * (jour de 1 h 40 de 02 h à 22 h + nuit de 20 min de 22 h à 02 h).
+ * S'applique à toute la simulation (horloge, besoins, déplacements, travaux)
+ * pour garder un rythme cohérent.
+ */
+const TIME_SCALE = 1 / 60;
 
 export function update(s: GameState, dtReal: number, speedIdx: number, paused: boolean) {
   const speed = SPEEDS[clamp(speedIdx, 0, SPEEDS.length - 1)];
-  const dtSim = paused ? 0 : dtReal * speed;
+  const dtSim = paused ? 0 : dtReal * speed * TIME_SCALE;
   if (dtSim <= 0) return;
   const simMin = dtSim * MINS_PER_SEC;
   s.timeMin += simMin;

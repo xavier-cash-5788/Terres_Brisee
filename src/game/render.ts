@@ -864,9 +864,11 @@ export function renderGame(ctx: CanvasRenderingContext2D, s: GameState, view: Vi
   // ---------- éclairage jour/nuit ----------
   const hr = s.hour;
   let dark = 0;
-  if (hr >= 20) dark = Math.min(1, (hr - 20) / 2);
-  else if (hr < 6) dark = 1;
-  else if (hr < 8) dark = 1 - (hr - 6) / 2;
+  // cycle jour/nuit : nuit de 22 h à 02 h, crépuscule 20 h–22 h, aube 02 h–04 h
+  if (hr >= 20 && hr < 22) dark = (hr - 20) / 2;
+  else if (hr >= 22 || hr < 2) dark = 1;
+  else if (hr >= 2 && hr < 4) dark = 1 - (hr - 2) / 2;
+  else dark = 0;
   dark *= 0.62;
   if (dark > 0.01) {
     if (!lightCanvas) lightCanvas = document.createElement("canvas");

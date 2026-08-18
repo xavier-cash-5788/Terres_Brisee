@@ -403,7 +403,7 @@ function GameScreen(props: { st: number; diff: number; name: string; onExit: () 
   const selPawn = sel !== null ? gm.pawns.find((p) => p.id === sel) ?? null : null;
   const selObj = selTile ? gm.objects.get(gm.tileObj.get(`${selTile.x},${selTile.y}`) ?? -1) ?? null : null;
   const info = hover && hover.x >= 0 && hover.y >= 0 && hover.x < MAP_W && hover.y < MAP_H ? tileInfo(gm, hover.x, hover.y) : null;
-  const isNight = gm.hour >= 20 || gm.hour < 7;
+  const isNight = gm.hour >= 22 || gm.hour < 2;
   const used = storageUsed(gm), cap = storageCap(gm);
   let seenCount = 0;
   for (let i = 0; i < gm.seen.length; i += 97) if (gm.seen[i]) seenCount++;
@@ -851,7 +851,8 @@ function GameScreen(props: { st: number; diff: number; name: string; onExit: () 
               <li><b className="text-[#d8cfae]">Outils</b> — construisez une forge puis forgez hache, pioche, houe, marteau et ciseau : chaque outil accélère toute la colonie.</li>
               <li><b className="text-[#d8cfae]">Entrepôt</b> — la capacité de stockage est limitée (onglet Construire, en haut). Plein = plus rien n'est entreposé.</li>
               <li><b className="text-[#d8cfae]">Familles</b> — les adultes de bon moral tombent amoureux ; les enfants héritent de traits et de 35 % des compétences de leurs parents, puis travaillent à 16 ans (1 an ≈ {YEAR_DAYS / 4} saisons… 16 ans ≈ 192 jours).</li>
-              <li><b className="text-[#d8cfae]">Temps</b> — 1 journée dure 2 minutes réelles à vitesse ×1. Vitesse ×6 disponible. Espace : pause.</li>
+              <li><b className="text-[#d8cfae]">Temps</b> — 1 journée dure 2 h réelles à vitesse ×1 : jour de 1 h 40 (02 h–22 h) puis nuit de 20 min (22 h–02 h). Vitesses ×1 à ×6. Espace : pause.</li>
+              <li><b className="text-[#d8cfae]">Rythme paisible</b> — la faim, l'énergie et la détente baissent très lentement : vos colons ont tout le temps de vivre.</li>
               <li><b className="text-[#d8cfae]">Raccourcis</b> — ZQSD/flèches : caméra · molette : zoom · 1-4 : vitesse · B : construire · Échap : annuler · clic droit : quitter l'outil.</li>
             </ul>
           </div>
