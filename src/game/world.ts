@@ -15,6 +15,19 @@ export function mulberry32(seed: number) {
   };
 }
 
+/** 5 régions : losange central + 4 quadrants (pierre & minerai propres à chacune). */
+export function regionOf(x: number, y: number): number {
+  const cx = MAP_W / 2, cy = MAP_H / 2;
+  if (Math.abs(x - cx) + Math.abs(y - cy) < 110) return 0;
+  if (x < cx) return y < cy ? 1 : 3;
+  return y < cy ? 2 : 4;
+}
+
+/* ---------- drapeau "terrain modifié" (repousse d'herbe) ---------- */
+let terrainDirty = false;
+export const markTerrainDirty = () => { terrainDirty = true; };
+export const consumeTerrainDirty = () => { const d = terrainDirty; terrainDirty = false; return d; };
+
 function blob(terrain: Uint8Array, rng: () => number, cx: number, cy: number, r: number, t: number) {
   for (let y = Math.floor(cy - r - 1); y <= cy + r + 1; y++) {
     for (let x = Math.floor(cx - r - 1); x <= cx + r + 1; x++) {
@@ -31,11 +44,9 @@ export function genTerrain(seed: number): { terrain: Uint8Array; noise: Float32A
   const noise = new Float32Array(MAP_W * MAP_H);
   for (let i = 0; i < noise.length; i++) noise[i] = rng();
 
-  // taches de terre et de sable
   for (let i = 0; i < 320; i++) {
     blob(terrain, rng, rng() * MAP_W, rng() * MAP_H, 2 + rng() * 6, rng() < 0.62 ? T.DIRT : T.SAND);
   }
-  // étangs
   const ponds = 24;
   for (let i = 0; i < ponds; i++) {
     const cx = 8 + rng() * (MAP_W - 16), cy = 8 + rng() * (MAP_H - 16);
@@ -43,16 +54,13 @@ export function genTerrain(seed: number): { terrain: Uint8Array; noise: Float32A
     blob(terrain, rng, cx, cy, r + 1.2, T.SAND);
     blob(terrain, rng, cx, cy, r, T.WATER);
   }
-  // affleurements rocheux (plutôt en périphérie)
   for (let i = 0; i < 30; i++) {
     const edge = rng();
     const cx = edge < 0.5 ? (rng() < 0.5 ? 4 + rng() * 40 : MAP_W - 44 + rng() * 40) : 6 + rng() * (MAP_W - 12);
     const cy = edge < 0.5 ? 6 + rng() * (MAP_H - 12) : (rng() < 0.5 ? 4 + rng() * 40 : MAP_H - 44 + rng() * 40);
-    const r = 2 + rng() * 3.2;
-    blob(terrain, rng, cx, cy, r, T.ROCK);
+    blob(terrain, rng, cx, cy, 2 + rng() * 3.2, T.ROCK);
   }
 
-  // point d'apparition : zone herbeuse dégagée proche du centre
   let spawn = { x: MAP_W >> 1, y: MAP_H >> 1 };
   for (let tries = 0; tries < 80; tries++) {
     const cx = Math.floor(MAP_W / 2 + (rng() - 0.5) * 80);
@@ -77,26 +85,9 @@ const BLOCKING: Record<string, number> = {
   wall: 1, stoneWall: 1, steelWall: 1,
   campfire: 1, kitchen: 1, turret: 1, greenhouse: 1,
   well: 1, workbench: 1, forge: 1, school: 1, windmill: 1, monument: 1, lighthouse: 1,
-  totem: 1, watchtower: 1,
+  totem: 1, watchtower: 1, bed: 1, bigBed: 1, hospital: 1, chair: 1, recTable: 1,
   door: 2, steelDoor: 2,
 };
-
-/* -------- invalidation du cache de terrain (repousse naturelle) -------- */
-let terrainDirty = false;
-export function markTerrainDirty() { terrainDirty = true; }
-export function consumeTerrainDirty(): boolean {
-  const d = terrainDirty;
-  terrainDirty = false;
-  return d;
-}
-
-/** 5 régions : 4 quadrants + un anneau central. Détermine roche & minerai locaux. */
-export function regionOf(x: number, y: number): number {
-  const cx = MAP_W / 2, cy = MAP_H / 2;
-  if (Math.abs(x - cx) < MAP_W * 0.18 && Math.abs(y - cy) < MAP_H * 0.18) return 4; // centre
-  if (x < cx) return y < cy ? 0 : 2; // NO / SO
-  return y < cy ? 1 : 3; // NE / SE
-}
 
 export function blockValue(o: GObj): number {
   if (o.bp) return 0; // un chantier reste franchissable
@@ -124,7 +115,6 @@ export function tileBlocked(state: GameState, x: number, y: number, team: "colon
 
 const DIRS = [ [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1] ];
 
-/** Case libre adjacente (8 directions) pour atteindre un objet en (tx,ty). */
 export function adjacentFree(state: GameState, tx: number, ty: number, team: "colony" | "animal"): { x: number; y: number } | null {
   for (const [dx, dy] of DIRS) {
     const x = tx + dx, y = ty + dy;
@@ -133,14 +123,13 @@ export function adjacentFree(state: GameState, tx: number, ty: number, team: "co
   return null;
 }
 
-// tampons BFS réutilisés (monde 512×512)
+/* ---------- BFS avec tampons réutilisés ---------- */
 const TOTAL = MAP_W * MAP_H;
 const PREV = new Int32Array(TOTAL);
 const QUEUE = new Int32Array(TOTAL);
+const SEEN = new Int32Array(TOTAL);
 let STAMP = 0;
-const SEEN = new Int32Array(TOTAL); // -1 => non visité pour le stamp courant
 
-/** BFS 4-directions. Retourne le chemin (départ exclu) ou null. */
 export function findPath(
   state: GameState, sx: number, sy: number, tx: number, ty: number, team: "colony" | "animal"
 ): { x: number; y: number }[] | null {
