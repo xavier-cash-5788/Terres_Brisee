@@ -2,15 +2,16 @@
    TERRES BRISÉES — moteur de simulation complet
    ============================================================ */
 import {
-  ADULT_AGE, ANIMAL_DEFS, ANIMAL_ORDER, BUILD_DEFS, CHILD_AGE_MULT, COLONIST_NAMES, COLONY_NAMES,
-  DIFFICULTIES, MAP_H, MAP_W, MINS_PER_SEC, ORE_OF_REGION, ORE_ORDER, PAWN_VISION, POP_CAP,
-  PREGNANCY_DAYS, RES_INFO, RES_ORDER, SEASON_DAYS, SKILL_ORDER, START_RADIUS, STONE_OF_REGION,
-  STONE_ORDER, STORAGE_LEVELS, STORYTELLERS, T, TECHS, TOOLS, TOOL_ORDER, TOTEM_RADIUS,
-  TOWER_VISION, TRAITS, TRAIT_IDS, TRAIL_ANIMAL_LIFE, TRAIL_COLONY_LIFE, UPGRADE_COSTS, YEAR_DAYS,
+  ADULT_AGE, ANIMAL_DEFS, ANIMAL_ORDER, BUILD_DEFS, CARRIERS, CARRIER_ORDER, CHILD_AGE_MULT,
+  COLONIST_NAMES, COLONY_NAMES, DIFFICULTIES, MAP_H, MAP_W, MINS_PER_SEC, ORE_OF_REGION, ORE_ORDER,
+  PAWN_VISION, POP_CAP, PREGNANCY_DAYS, RES_INFO, RES_ORDER, SEASON_DAYS, SKILL_ORDER, START_RADIUS,
+  STONE_OF_REGION, STONE_ORDER, STORAGE_LEVELS, STORYTELLERS, T, TECHS, TOOLS, TOOL_ORDER,
+  TOTEM_RADIUS, TOWER_VISION, TRAITS, TRAIT_IDS, TRAIL_ANIMAL_LIFE, TRAIL_COLONY_LIFE,
+  UPGRADE_COSTS, YEAR_DAYS,
 } from "./types";
 import type {
-  AnimalSpecies, FxState, GameState, GObj, ObjKind, Pawn, Res, SkillKey,
-  TechId, Temperament, ToolKind, TraitDef, WorkKey,
+  AnimalSpecies, CarrierKind, FxState, GameState, GObj, ObjKind, Pawn, Res, SkillKey,
+  TechId, Temperament, ToolKind, Train, TraitDef, WorkKey,
 } from "./types";
 import {
   adjacentFree, blockValue, dist, findPath, genTerrain, idx, inMap, markTerrainDirty,
@@ -338,6 +339,8 @@ export function createGame(storytellerIdx: number, diffIdx: number, colonyName: 
   resources.wood = 60; resources.food = 30; resources.rock = 30; resources.steel = 6; resources.sapling = 3;
   const tools = {} as Record<ToolKind, number>;
   for (const t of TOOL_ORDER) tools[t] = 0;
+  const carriers = {} as Record<CarrierKind, number>;
+  for (const c of CARRIER_ORDER) carriers[c] = 0;
   const s: GameState = {
     seed, rng, storyteller: storytellerIdx, diffMult: DIFFICULTIES[diffIdx].mult,
     colonyName: colonyName || COLONY_NAMES[0],
@@ -345,7 +348,7 @@ export function createGame(storytellerIdx: number, diffIdx: number, colonyName: 
     terrain, noise, block: new Uint8Array(MAP_W * MAP_H),
     pawns: [], objects: new Map(), tileObj: new Map(), nextId: 1,
     stockpile: new Set(), reserved: new Map(),
-    resources, tools,
+    resources, tools, carriers, trains: [],
     research: { points: 0, current: null, done: [] },
     fx: { agri: 0, cons: 0, mine: 0, allWork: 0, mood: 0, wander: 1, heal: 1, research: 1, cook: 1, school: false, forge: false },
     particles: [], shake: 0, flash: 0,
@@ -536,7 +539,7 @@ function findJob(s: GameState, p: Pawn) {
       const d = dist(q.x, q.y, p.x, p.y);
       if (d < td) { td = d; target = q; }
     }
-    if (target && td < 50 && inBounds(s, target.x, target.y) && isSeen(s, target.x, target.y) && goto(s, p, target.x, target.y)) {
+    if (target && td < 80 && inBounds(s, target.x, target.y) && isSeen(s, target.x, target.y) && goto(s, p, target.x, target.y)) {
       p.job = { type: "fight", targetId: target.id }; p.stateLabel = "Chasse"; return;
     }
     if (!target) {
@@ -544,7 +547,7 @@ function findJob(s: GameState, p: Pawn) {
       for (const t of s.trails.values()) {
         if (t.team !== "animal" || t.age > 1.2) continue;
         const d = dist(t.x, t.y, p.x, p.y);
-        if (d > 3 && d < 70 && inBounds(s, t.x, t.y) && t.age < ba) { ba = t.age; fresh = t; }
+        if (d > 3 && d < 150 && inBounds(s, t.x, t.y) && t.age < ba) { ba = t.age; fresh = t; }
       }
       if (fresh && goto(s, p, fresh.x, fresh.y)) {
         p.job = { type: "track" }; p.stateLabel = "Suit une piste"; return;
@@ -726,16 +729,34 @@ function findChildJob(s: GameState, p: Pawn) {
 }
 
 /* ============================ Déplacement ============================ */
+/** Bonus de vitesse du sol sous les pieds (chemin, route, rail…). */
+function groundMult(s: GameState, x: number, y: number): number {
+  const gid = s.tileObj.get(`${x},${y}`);
+  if (gid === undefined) return 1;
+  const k = s.objects.get(gid)?.kind;
+  if (k === "rail") return 3;
+  if (k === "route") return 2.2;
+  if (k === "chemin") return 1.6;
+  if (k === "floorWood" || k === "stoneFloor") return 1.15;
+  return 1;
+}
+/** Fatigue par case parcourue — presque nulle sur les voies aménagées. */
+function stepFatigue(s: GameState, x: number, y: number): number {
+  const gid = s.tileObj.get(`${x},${y}`);
+  const k = gid !== undefined ? s.objects.get(gid)?.kind : undefined;
+  if (k === "rail") return 0.00001;
+  if (k === "route") return 0.00003;
+  if (k === "chemin") return 0.00007;
+  if (k === "floorWood" || k === "stoneFloor") return 0.0001;
+  return 0.00015;
+}
+
 function speedOf(s: GameState, p: Pawn): number {
   if (p.team === "animal" && p.species) return ANIMAL_DEFS[p.species].speed;
-  let sp = 3.2 + tMod(p, "speed");
-  if (p.carry) sp *= 0.85;
-  const floorId = s.tileObj.get(`${p.x},${p.y}`);
-  if (floorId) {
-    const fo = s.objects.get(floorId);
-    if (fo && (fo.kind === "floorWood" || fo.kind === "stoneFloor")) sp *= 1.15;
-  }
-  return Math.max(1.6, sp);
+  let sp = 16 + tMod(p, "speed");
+  if (p.carry) sp *= 0.9;
+  sp *= groundMult(s, p.x, p.y);
+  return Math.max(6, sp);
 }
 
 function moveAlong(s: GameState, p: Pawn, dt: number): boolean {
@@ -750,7 +771,12 @@ function moveAlong(s: GameState, p: Pawn, dt: number): boolean {
     const ox = p.x, oy = p.y;
     p.px = p.fx; p.py = p.fy;
     p.fx = n.x; p.fy = n.y; p.x = n.x; p.y = n.y;
-    if (p.x !== ox || p.y !== oy) addTrail(s, p.x, p.y, p.team === "colony" ? "colony" : "animal");
+    if (p.x !== ox || p.y !== oy) {
+      addTrail(s, p.x, p.y, p.team === "colony" ? "colony" : "animal");
+      if (p.team === "colony") {
+        p.needs.energy = Math.max(0, p.needs.energy - stepFatigue(s, p.x, p.y));
+      }
+    }
     p.pi++;
     if (p.pi >= p.path.length) p.path = null;
   } else {
@@ -864,7 +890,8 @@ function finishWork(s: GameState, p: Pawn, o: GObj) {
 }
 
 function progressWork(s: GameState, p: Pawn, o: GObj, dt: number) {
-  let rate = (0.8 + p.skills.construction.level * 0.12) * (tMod(p, "workSpeed") || 1) * (0.75 + p.mood / 200);
+  // rythme de travail ×5 : la colonie tourne à plein régime
+  let rate = 5 * (0.8 + p.skills.construction.level * 0.12) * (tMod(p, "workSpeed") || 1) * (0.75 + p.mood / 200);
   if (o.bp) rate *= 1 + s.fx.cons + s.fx.allWork;
   else rate *= fxForKind(s, o.kind);
   rate *= toolMultFor(s, o, !!o.bp);
@@ -901,6 +928,186 @@ function completeBuild(s: GameState, o: GObj) {
   recomputeFx(s);
   particles(s, o.x + 0.5, o.y + 0.5, "#d9973b", 10);
   addLog(s, `${def.name} terminé(e).`, "good");
+}
+
+/* ============================ Transport ============================ */
+/** Capacité par voyage : mains nues 10, puis le meilleur moyen possédé. */
+export function carryCap(s: GameState): number {
+  let cap = 10;
+  for (const c of CARRIER_ORDER) {
+    if ((s.carriers[c] ?? 0) > 0 && CARRIERS[c].cap > cap) cap = CARRIERS[c].cap;
+  }
+  return cap;
+}
+
+export function craftCarrier(s: GameState, id: CarrierKind): "ok" | string {
+  const def = CARRIERS[id];
+  if (!def) return "Inconnu";
+  if (!s.fx.forge) return "Construisez d'abord une forge";
+  if (!techUnlocked(s, def.tech)) return "Technologie manquante";
+  if (s.resources.wood < def.wood) return "Bois insuffisant";
+  if (s.resources[def.stone] < 12) return `${RES_INFO[def.stone].label} insuffisant (12)`;
+  if (s.resources[def.ore] < 10) return `${RES_INFO[def.ore].label} insuffisant (10)`;
+  s.resources.wood -= def.wood;
+  s.resources[def.stone] -= 12;
+  s.resources[def.ore] -= 10;
+  s.carriers[id] = (s.carriers[id] ?? 0) + 1;
+  addLog(s, id === "loco"
+    ? "Locomotive construite — un train peut entrer en service entre deux gares !"
+    : `${def.label} construit : ${def.desc}.`, "good");
+  sfx.play("build");
+  s.flash = 0.2;
+  return "ok";
+}
+
+/* ============================ Trains ============================ */
+const TRAIN_CAP = 400;
+const TRAIN_SPEED = 30;
+
+function stationsOf(s: GameState): GObj[] {
+  const out: GObj[] = [];
+  for (const o of s.objects.values()) if (o.kind === "gare" && !o.bp) out.push(o);
+  return out;
+}
+
+function isRailTile(s: GameState, x: number, y: number): boolean {
+  const id = s.tileObj.get(`${x},${y}`);
+  if (id === undefined) return false;
+  const k = s.objects.get(id)?.kind;
+  return k === "rail" || k === "gare";
+}
+
+function findRailPath(s: GameState, sx: number, sy: number, tx: number, ty: number): { x: number; y: number }[] | null {
+  if (sx === tx && sy === ty) return [];
+  const prev = new Map<number, number>();
+  const queue: number[] = [idx(sx, sy)];
+  prev.set(idx(sx, sy), -1);
+  const goal = idx(tx, ty);
+  let found = false;
+  let qi = 0;
+  while (qi < queue.length && queue.length < 80000) {
+    const cur = queue[qi++];
+    if (cur === goal) { found = true; break; }
+    const cx = cur % MAP_W, cy = (cur / MAP_W) | 0;
+    if (cx + 1 < MAP_W) {
+      const ni = cur + 1;
+      if (!prev.has(ni) && (ni === goal || isRailTile(s, cx + 1, cy))) { prev.set(ni, cur); queue.push(ni); }
+    }
+    if (cx - 1 >= 0) {
+      const ni = cur - 1;
+      if (!prev.has(ni) && (ni === goal || isRailTile(s, cx - 1, cy))) { prev.set(ni, cur); queue.push(ni); }
+    }
+    if (cy + 1 < MAP_H) {
+      const ni = cur + MAP_W;
+      if (!prev.has(ni) && (ni === goal || isRailTile(s, cx, cy + 1))) { prev.set(ni, cur); queue.push(ni); }
+    }
+    if (cy - 1 >= 0) {
+      const ni = cur - MAP_W;
+      if (!prev.has(ni) && (ni === goal || isRailTile(s, cx, cy - 1))) { prev.set(ni, cur); queue.push(ni); }
+    }
+  }
+  if (!found) return null;
+  const path: { x: number; y: number }[] = [];
+  let cur = goal;
+  while (cur !== idx(sx, sy) && cur >= 0) {
+    path.push({ x: cur % MAP_W, y: (cur / MAP_W) | 0 });
+    cur = prev.get(cur)!;
+  }
+  path.reverse();
+  return path;
+}
+
+const cargoTotal = (t: Train) => t.cargo.reduce((a, c) => a + c.amount, 0);
+
+function updateTrains(s: GameState, dtSim: number) {
+  const stations = stationsOf(s);
+  const target = Math.min(s.carriers.loco ?? 0, 3, stations.length);
+
+  while (s.trains.length < target && stations.length >= 2) {
+    const st = stations[s.trains.length % stations.length];
+    s.trains.push({
+      id: s.trains.length + 1, fx: st.x, fy: st.y, x: st.x, y: st.y,
+      path: null, pi: 0, state: "load", stationId: st.id, destId: null,
+      cargo: [], t: 0, lt: 0, walk: 0,
+    });
+    addLog(s, "Un train entre en service sur la ligne !", "good");
+    sfx.play("ui");
+  }
+  if (s.trains.length > target) s.trains.length = target;
+
+  for (const tr of s.trains) {
+    const station = s.objects.get(tr.stationId);
+    if (!station || station.kind !== "gare" || station.bp) {
+      // gare détruite : se rabattre sur une autre
+      const alt = stations.find((st) => st.id !== tr.stationId);
+      if (alt) { tr.stationId = alt.id; tr.state = "load"; tr.path = null; }
+      else { tr.state = "load"; tr.path = null; }
+      continue;
+    }
+
+    if (tr.state === "load") {
+      tr.t += dtSim; tr.lt += dtSim;
+      const space = TRAIN_CAP - cargoTotal(tr);
+      if (space > 0 && tr.lt > 0.4) {
+        tr.lt = 0;
+        for (const o of s.objects.values()) {
+          if (o.kind !== "item" || o.bp || !o.res || o.res === "flower") continue;
+          if (dist(o.x, o.y, station.x, station.y) > 3.5) continue;
+          const take = Math.min(o.amount ?? 1, space);
+          const existing = tr.cargo.find((c) => c.res === o.res);
+          if (existing) existing.amount += take;
+          else tr.cargo.push({ res: o.res as Res, amount: take });
+          if ((o.amount ?? 1) > take) o.amount = (o.amount ?? 1) - take;
+          else removeObject(s, o.id);
+          break;
+        }
+      }
+      const total = cargoTotal(tr);
+      if (total > 0 && (total >= TRAIN_CAP / 2 || tr.t > 14) && stations.length >= 2) {
+        const si = stations.findIndex((st) => st.id === tr.stationId);
+        const dest = stations[(si + 1) % stations.length];
+        if (dest && dest.id !== tr.stationId) {
+          const path = findRailPath(s, station.x, station.y, dest.x, dest.y);
+          if (path && path.length > 0) {
+            tr.path = path; tr.pi = 0; tr.state = "travel"; tr.destId = dest.id; tr.t = 0;
+          } else if (tr.t > 30) {
+            tr.t = 15; // voie coupée : on patiente
+          }
+        }
+      }
+    } else if (tr.state === "travel") {
+      if (!tr.path || tr.pi >= tr.path.length) {
+        tr.state = "unload"; tr.t = 0; tr.path = null;
+        if (tr.destId !== null) tr.stationId = tr.destId;
+        continue;
+      }
+      const n = tr.path[tr.pi];
+      if (!isRailTile(s, n.x, n.y)) {
+        // voie détruite en cours de route : décharger sur place
+        tr.state = "unload"; tr.path = null;
+        continue;
+      }
+      const dx = n.x - tr.fx, dy = n.y - tr.fy;
+      const d = Math.hypot(dx, dy);
+      const sp = TRAIN_SPEED * dtSim;
+      if (d <= sp) { tr.fx = n.x; tr.fy = n.y; tr.x = n.x; tr.y = n.y; tr.pi++; }
+      else { tr.fx += (dx / d) * sp; tr.fy += (dy / d) * sp; }
+      tr.walk += dtSim * 10;
+      if (rand() < dtSim * 5) particles(s, tr.fx + 0.35, tr.fy + 0.15, "#8a8f96", 1, 1);
+    } else {
+      // unload
+      tr.t += dtSim;
+      if (tr.t > 0.35 && tr.cargo.length > 0) {
+        tr.t = 0;
+        const c = tr.cargo[0];
+        const spot = nearestFreeNear(s, station.x, station.y, "colony", 2) ?? { x: station.x, y: station.y };
+        makeObj(s, "item", spot.x, spot.y, { res: c.res, amount: c.amount });
+        tr.cargo.shift();
+        particles(s, spot.x + 0.5, spot.y + 0.5, "#d9a05b", 4, 2);
+      }
+      if (tr.cargo.length === 0) { tr.state = "load"; tr.t = 0; }
+    }
+  }
 }
 
 /* ============================ Stockage ============================ */
@@ -1121,10 +1328,15 @@ function updateColonist(s: GameState, p: Pawn, dtSim: number, simMin: number) {
           if (goto(s, p, o.x, o.y)) break;
           s.reserved.delete(job.objId); p.job = null; break;
         }
-        p.carry = { res: o.res as Res, amount: o.amount ?? 1 };
-        p.carrying = { kind: "res", res: o.res as Res, amount: o.amount ?? 1 };
-        removeObject(s, o.id);
-        p.stateLabel = "Transporte";
+        // capacité limitée par le meilleur moyen de transport possédé
+        const take = Math.min(o.amount ?? 1, carryCap(s));
+        p.carry = { res: o.res as Res, amount: take };
+        p.carrying = { kind: "res", res: o.res as Res, amount: take };
+        if ((o.amount ?? 1) > take) o.amount = (o.amount ?? 1) - take;
+        else removeObject(s, o.id);
+        p.stateLabel = p.carry.amount >= 100 ? "Transporte (camion)"
+          : p.carry.amount >= 40 ? "Transporte (chariot)"
+          : p.carry.amount > 10 ? "Transporte (sac à dos)" : "Transporte";
         if (!gotoStock(s, p)) { dropCarry(s, p); p.job = null; }
       } else {
         if (!gotoStock(s, p)) { dropCarry(s, p); p.job = null; }
@@ -1638,6 +1850,7 @@ export function update(s: GameState, dtReal: number, speedIdx: number, paused: b
   }
 
   updateTurrets(s, dtSim);
+  updateTrains(s, dtSim);
 
   // cultures, buissons, pousses, cadavres
   for (const o of s.objects.values()) {
@@ -1718,6 +1931,7 @@ export function update(s: GameState, dtReal: number, speedIdx: number, paused: b
     ORE_ORDER.reduce((a, r) => a + s.resources[r] * 8, 0) +
     STONE_ORDER.reduce((a, r) => a + s.resources[r] * 3, 0) +
     TOOL_ORDER.reduce((a, t) => a + s.tools[t] * 40, 0) +
+    CARRIER_ORDER.reduce((a, c) => a + s.carriers[c] * 60, 0) + s.trains.length * 150 +
     s.pawns.filter((p) => p.team === "colony").length * 40 + s.objects.size * 2 + s.research.done.length * 60
   );
 }

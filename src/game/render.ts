@@ -282,6 +282,61 @@ function drawObj(ctx: CanvasRenderingContext2D, o: GObj, time: number, s: GameSt
       ctx.fillRect(x + 0.48, y, 0.04, 1); ctx.fillRect(x, y + 0.48, 1, 0.04);
       break;
     }
+    case "chemin": {
+      ctx.fillStyle = bp ? "rgba(217,151,59,0.3)" : "#a5854f";
+      ctx.fillRect(x + 0.05, y + 0.05, 0.9, 0.9);
+      if (!bp) {
+        ctx.fillStyle = "rgba(0,0,0,0.14)";
+        ctx.fillRect(x + 0.2, y + 0.32, 0.12, 0.07);
+        ctx.fillRect(x + 0.62, y + 0.62, 0.14, 0.07);
+        ctx.fillStyle = "rgba(255,255,255,0.12)";
+        ctx.fillRect(x + 0.38, y + 0.14, 0.22, 0.06);
+      }
+      break;
+    }
+    case "route": {
+      ctx.fillStyle = bp ? "rgba(217,151,59,0.3)" : "#83878f";
+      ctx.fillRect(x, y, 1, 1);
+      if (!bp) {
+        ctx.fillStyle = "rgba(255,255,255,0.16)";
+        ctx.fillRect(x, y + 0.46, 1, 0.08);
+        ctx.fillStyle = "rgba(0,0,0,0.2)";
+        ctx.fillRect(x, y, 1, 0.05);
+        ctx.fillRect(x, y + 0.95, 1, 0.05);
+      }
+      break;
+    }
+    case "rail": {
+      ctx.fillStyle = bp ? "rgba(217,151,59,0.3)" : "#6e6252";
+      ctx.fillRect(x, y + 0.08, 1, 0.84);
+      if (!bp) {
+        ctx.fillStyle = "#4a4038";
+        for (let i = 0; i < 4; i++) ctx.fillRect(x + 0.07 + i * 0.26, y + 0.14, 0.1, 0.72);
+        ctx.fillStyle = "#c8ccd2";
+        ctx.fillRect(x, y + 0.3, 1, 0.06);
+        ctx.fillRect(x, y + 0.64, 1, 0.06);
+      }
+      break;
+    }
+    case "gare": {
+      ctx.fillStyle = bp ? "rgba(217,151,59,0.35)" : "#8a6a42";
+      ctx.fillRect(x + 0.04, y + 0.5, 0.92, 0.42);
+      if (!bp) {
+        ctx.fillStyle = "rgba(0,0,0,0.2)";
+        ctx.fillRect(x + 0.04, y + 0.5, 0.92, 0.06);
+        ctx.fillStyle = "#5c4630";
+        ctx.fillRect(x + 0.16, y + 0.18, 0.1, 0.38);
+        ctx.fillRect(x + 0.74, y + 0.18, 0.1, 0.38);
+        ctx.fillStyle = "#b4543c";
+        ctx.beginPath();
+        ctx.moveTo(x + 0.03, y + 0.22); ctx.lineTo(x + 0.5, y + 0.03); ctx.lineTo(x + 0.97, y + 0.22);
+        ctx.lineTo(x + 0.97, y + 0.32); ctx.lineTo(x + 0.03, y + 0.32);
+        ctx.closePath(); ctx.fill();
+        ctx.fillStyle = "#e8c05b";
+        ctx.fillRect(x + 0.42, y + 0.36, 0.16, 0.11);
+      }
+      break;
+    }
     case "wall": case "stoneWall": case "steelWall": {
       const c = o.kind === "wall" ? "#6b4a2c" : o.kind === "stoneWall" ? "#8d929a" : "#7d8794";
       ctx.fillStyle = c;
@@ -800,6 +855,39 @@ export function renderGame(ctx: CanvasRenderingContext2D, s: GameState, view: Vi
     if (p.fx < x0 - 1 || p.fx > x1 + 1 || p.fy < y0 - 1 || p.fy > y1 + 1) continue;
     if (p.team === "animal" && !s.seen[idx(Math.max(0, Math.min(MAP_W - 1, Math.round(p.fx))), Math.max(0, Math.min(MAP_H - 1, Math.round(p.fy))))]) continue;
     drawPawn(ctx, p, time, ui.selectedId === p.id);
+  }
+
+  // trains
+  for (const tr of s.trains) {
+    if (tr.fx < x0 - 2 || tr.fx > x1 + 2 || tr.fy < y0 - 2 || tr.fy > y1 + 2) continue;
+    const n = tr.path && tr.pi < tr.path.length ? tr.path[tr.pi] : null;
+    const dirX = n ? (n.x - tr.fx >= 0 ? 1 : -1) : 1;
+    const bob = tr.state === "travel" ? Math.sin(tr.walk * 3) * 0.015 : 0;
+    // wagon de marchandises
+    const wx = tr.fx + 0.5 - dirX * 0.95;
+    ctx.fillStyle = "#6e5138";
+    ctx.fillRect(wx - 0.3, tr.fy + 0.3 + bob, 0.6, 0.34);
+    ctx.fillStyle = "rgba(0,0,0,0.25)";
+    ctx.fillRect(wx - 0.3, tr.fy + 0.3 + bob, 0.6, 0.06);
+    if (tr.cargo.length > 0) {
+      ctx.fillStyle = "#b98542";
+      ctx.fillRect(wx - 0.24, tr.fy + 0.2 + bob, 0.48, 0.12);
+    }
+    // locomotive
+    ctx.fillStyle = "#7c3226";
+    ctx.fillRect(tr.fx + 0.14, tr.fy + 0.26 + bob, 0.72, 0.42);
+    ctx.fillStyle = "#5c241b";
+    ctx.fillRect(dirX > 0 ? tr.fx + 0.68 : tr.fx + 0.14, tr.fy + 0.26 + bob, 0.18, 0.42);
+    ctx.fillStyle = "#2c2c30";
+    ctx.fillRect(tr.fx + 0.32, tr.fy + 0.1 + bob, 0.14, 0.18);
+    ctx.fillStyle = "#e8c05b";
+    ctx.fillRect(dirX > 0 ? tr.fx + 0.56 : tr.fx + 0.3, tr.fy + 0.34 + bob, 0.14, 0.12);
+    ctx.fillStyle = "#1c1a18";
+    for (const rx of [0.26, 0.5, 0.74]) {
+      ctx.beginPath(); ctx.arc(tr.fx + rx, tr.fy + 0.72, 0.09, 0, 7); ctx.fill();
+    }
+    ctx.beginPath(); ctx.arc(wx - 0.16, tr.fy + 0.72, 0.08, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(wx + 0.16, tr.fy + 0.72, 0.08, 0, 7); ctx.fill();
   }
 
   // particules

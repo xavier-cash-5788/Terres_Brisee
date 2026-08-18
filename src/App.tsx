@@ -4,13 +4,13 @@ import {
   ListChecks, Lock, Moon, Pause, Play, Skull, Sun, Tent, Users, Volume2, VolumeX, X,
 } from "lucide-react";
 import {
-  BUILD_DEFS, BUILD_ORDER, CAT_LABELS, DIFFICULTIES, MAP_H, MAP_W, RES_INFO, RES_ORDER, SEASONS,
-  SKILL_ORDER, STORAGE_LEVELS, STORYTELLERS, TECHS, TOOLS, TOOL_ORDER, TOTEM_RADIUS, TOWER_VISION,
-  TRAITS, UPGRADE_COSTS, WORK_INFO, WORK_ORDER, YEAR_DAYS,
+  BUILD_DEFS, BUILD_ORDER, CARRIERS, CARRIER_ORDER, CAT_LABELS, DIFFICULTIES, MAP_H, MAP_W,
+  RES_INFO, RES_ORDER, SEASONS, SKILL_ORDER, STORAGE_LEVELS, STORYTELLERS, TECHS, TOOLS,
+  TOOL_ORDER, TOTEM_RADIUS, TOWER_VISION, TRAITS, UPGRADE_COSTS, WORK_INFO, WORK_ORDER, YEAR_DAYS,
 } from "./game/types";
-import type { BuildCat, GameState, Pawn, Res, SkillKey, ToolKind, WorkKey } from "./game/types";
+import type { BuildCat, CarrierKind, GameState, Pawn, Res, SkillKey, ToolKind, WorkKey } from "./game/types";
 import {
-  baseLabel, buildAt, cancelAt, createGame, craftTool, demolish, randomColonyName,
+  baseLabel, buildAt, cancelAt, carryCap, createGame, craftCarrier, craftTool, demolish, randomColonyName,
   recallToCamp, startResearch, storageCap, storageUsed, techUnlocked, tileInfo, toggleSound,
   update, upgradeAt, upgradeStorage, xpForLevel,
 } from "./game/engine";
@@ -721,6 +721,35 @@ function GameScreen(props: { st: number; diff: number; name: string; onExit: () 
                   );
                 })}
               </div>
+
+              {/* transports */}
+              <div className="font-display mb-1 mt-2.5 text-[10px] font-bold uppercase tracking-[0.16em] text-[#8f8a7a]">Forge — transports</div>
+              <div className="mb-1.5 rounded border border-[#33363d] bg-[#1e2126] px-2 py-1 text-[10px] text-[#8f8a7a]">
+                Capacité par voyage : <span className="font-bold text-[#e8c05b]">{carryCap(gm)} unités</span>
+                {gm.trains.length > 0 && <span className="ml-2 text-[#9fd8e8]">· {gm.trains.length} train{gm.trains.length > 1 ? "s" : ""} en service</span>}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {CARRIER_ORDER.map((c: CarrierKind) => {
+                  const def = CARRIERS[c];
+                  const owned = gm.carriers[c];
+                  const techOk = techUnlocked(gm, def.tech);
+                  const can = gm.fx.forge && techOk && gm.resources.wood >= def.wood && gm.resources[def.stone] >= 12 && gm.resources[def.ore] >= 10;
+                  const techName = TECHS.find((t) => t.id === def.tech)?.name ?? "";
+                  return (
+                    <button key={c} onClick={() => { const r = craftCarrier(gm, c); if (r !== "ok") sfx.play("error"); }}
+                      disabled={!can}
+                      title={`${def.desc} — coût : ${def.wood} bois, 12 ${RES_INFO[def.stone].label.toLowerCase()}, 10 ${RES_INFO[def.ore].label.toLowerCase()}${gm.fx.forge ? "" : " (nécessite une forge construite)"}${techOk ? "" : ` (nécessite ${techName})`}`}
+                      className={`rounded border px-2 py-1.5 text-left transition-colors ${
+                        owned > 0 ? "border-[#8fb56566] bg-[#1c241a]" : can ? "border-[#33363d] bg-[#1e2126] hover:border-[#e09f3e]" : "border-[#24272c] bg-[#171a1e] opacity-60"}`}>
+                      <div className="flex items-center justify-between">
+                        <span className="font-display text-[11px] font-bold text-[#d8cfae]">{def.label}</span>
+                        {owned > 0 && <span className="rounded-sm bg-[#8fb565] px-1 text-[9px] font-bold text-[#12200e]">×{owned}</span>}
+                      </div>
+                      <div className="text-[9px] text-[#8f8a7a]">{def.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
           {tab === "priorites" && (
@@ -852,7 +881,8 @@ function GameScreen(props: { st: number; diff: number; name: string; onExit: () 
               <li><b className="text-[#d8cfae]">Entrepôt</b> — la capacité de stockage est limitée (onglet Construire, en haut). Plein = plus rien n'est entreposé.</li>
               <li><b className="text-[#d8cfae]">Familles</b> — les adultes de bon moral tombent amoureux ; les enfants héritent de traits et de 35 % des compétences de leurs parents, puis travaillent à 16 ans (1 an ≈ {YEAR_DAYS / 4} saisons… 16 ans ≈ 192 jours).</li>
               <li><b className="text-[#d8cfae]">Temps</b> — 1 journée dure 2 h réelles à vitesse ×1 : jour de 1 h 40 (02 h–22 h) puis nuit de 20 min (22 h–02 h). Vitesses ×1 à ×6. Espace : pause.</li>
-              <li><b className="text-[#d8cfae]">Rythme paisible</b> — la faim, l'énergie et la détente baissent très lentement : vos colons ont tout le temps de vivre.</li>
+              <li><b className="text-[#d8cfae]">Rythme paisible</b> — la faim, l'énergie et la détente baissent très lentement : vos colons ont tout le temps de vivre. Déplacements et travaux sont très rapides.</li>
+              <li><b className="text-[#d8cfae]">Voies & transports</b> — tracez des chemins (+60 %), routes (+120 %) et rails (+200 %) pour circuler vite sans se fatiguer. Forgez sacs à dos, chariots et camions pour transporter plus par voyage ; posez deux gares reliées par des rails et une locomotive pour mettre un train en service.</li>
               <li><b className="text-[#d8cfae]">Raccourcis</b> — ZQSD/flèches : caméra · molette : zoom · 1-4 : vitesse · B : construire · Échap : annuler · clic droit : quitter l'outil.</li>
             </ul>
           </div>

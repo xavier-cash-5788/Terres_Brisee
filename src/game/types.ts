@@ -72,6 +72,30 @@ export const TOOLS: Record<ToolKind, ToolDef> = {
   ciseau: { label: "Ciseau d'argent", desc: "Tous les travaux 25 % plus rapides", wood: 10, stone: "marbre", ore: "argent", mult: 1.25 },
 };
 
+/* ---------------- moyens de transport (forgés) ---------------- */
+export type CarrierKind = "sac" | "chariot" | "camion" | "loco";
+export const CARRIER_ORDER: CarrierKind[] = ["sac", "chariot", "camion", "loco"];
+export interface CarrierDef {
+  label: string; desc: string; cap: number;
+  wood: number; stone: StoneKind; ore: OreKind; tech: TechId | "innate";
+}
+export const CARRIERS: Record<CarrierKind, CarrierDef> = {
+  sac: { label: "Sac à dos", desc: "Transport à dos d'homme : 25 unités par voyage", cap: 25, wood: 15, stone: "gres", ore: "fer", tech: "innate" },
+  chariot: { label: "Chariot", desc: "Ridelles et roues cerclées : 70 unités par voyage", cap: 70, wood: 40, stone: "granite", ore: "fer", tech: "forge" },
+  camion: { label: "Camion à vapeur", desc: "160 unités par voyage, sans effort", cap: 160, wood: 10, stone: "basalte", ore: "cuivre", tech: "meca" },
+  loco: { label: "Locomotive", desc: "Met un train en service entre les gares reliées par des rails (3 trains max)", cap: 0, wood: 20, stone: "basalte", ore: "fer", tech: "meca" },
+};
+
+export interface Train {
+  id: number;
+  fx: number; fy: number; x: number; y: number;
+  path: { x: number; y: number }[] | null; pi: number;
+  state: "load" | "travel" | "unload";
+  stationId: number; destId: number | null;
+  cargo: { res: Res; amount: number }[];
+  t: number; lt: number; walk: number;
+}
+
 /* ---------------- compétences & travaux ---------------- */
 export type SkillKey = "construction" | "minage" | "agriculture" | "cuisine" | "soins" | "combat";
 export const SKILL_ORDER: SkillKey[] = ["construction", "minage", "agriculture", "cuisine", "soins", "combat"];
@@ -97,11 +121,11 @@ export interface AnimalDef {
 }
 export const ANIMAL_ORDER: AnimalSpecies[] = ["lievre", "cerf", "sanglier", "loup", "ours"];
 export const ANIMAL_DEFS: Record<AnimalSpecies, AnimalDef> = {
-  lievre: { label: "Lièvre", hp: 12, speed: 4.6, meat: 4, fear: 10, body: "#c9b8a0", belly: "#e4dac8", size: 0.5, predator: false },
-  cerf: { label: "Cerf", hp: 40, speed: 4.0, meat: 18, fear: 8, body: "#a97c4f", belly: "#d8c0a0", size: 0.85, predator: false },
-  sanglier: { label: "Sanglier", hp: 55, speed: 3.4, meat: 22, fear: 6, body: "#5c4a3a", belly: "#7a6650", size: 0.75, predator: false },
-  loup: { label: "Loup", hp: 45, speed: 4.8, meat: 14, fear: 9, body: "#6e6e74", belly: "#9a9aa0", size: 0.7, predator: true },
-  ours: { label: "Ours", hp: 95, speed: 3.0, meat: 35, fear: 5, body: "#4a3526", belly: "#6e5138", size: 1.05, predator: true },
+  lievre: { label: "Lièvre", hp: 12, speed: 23, meat: 4, fear: 10, body: "#c9b8a0", belly: "#e4dac8", size: 0.5, predator: false },
+  cerf: { label: "Cerf", hp: 40, speed: 20, meat: 18, fear: 8, body: "#a97c4f", belly: "#d8c0a0", size: 0.85, predator: false },
+  sanglier: { label: "Sanglier", hp: 55, speed: 17, meat: 22, fear: 6, body: "#5c4a3a", belly: "#7a6650", size: 0.75, predator: false },
+  loup: { label: "Loup", hp: 45, speed: 24, meat: 14, fear: 9, body: "#6e6e74", belly: "#9a9aa0", size: 0.7, predator: true },
+  ours: { label: "Ours", hp: 95, speed: 15, meat: 35, fear: 5, body: "#4a3526", belly: "#6e5138", size: 1.05, predator: true },
 };
 
 /* ---------------- traits (ADN) ---------------- */
@@ -114,8 +138,8 @@ export interface TraitDef { id: string; label: string; desc: string; opposite?: 
 export const TRAITS: Record<string, TraitDef> = {
   robuste: { id: "robuste", label: "Robuste", desc: "+15 PV", mods: { hp: 15 } },
   frele: { id: "frele", label: "Frêle", desc: "−10 PV", opposite: "robuste", mods: { hp: -10 } },
-  rapide: { id: "rapide", label: "Rapide", desc: "+ vitesse", mods: { speed: 0.55 } },
-  lent: { id: "lent", label: "Lent", desc: "− vitesse", opposite: "rapide", mods: { speed: -0.45 } },
+  rapide: { id: "rapide", label: "Rapide", desc: "+ vitesse", mods: { speed: 3 } },
+  lent: { id: "lent", label: "Lent", desc: "− vitesse", opposite: "rapide", mods: { speed: -2.5 } },
   vif: { id: "vif", label: "Esprit vif", desc: "+30 % XP", mods: { xpMult: 1.3 } },
   paisible: { id: "paisible", label: "Paisible", desc: "Souvenirs adoucis", mods: { memoryScale: 0.7 } },
   nerveux: { id: "nerveux", label: "Nerveux", desc: "Souvenirs amplifiés", opposite: "paisible", mods: { memoryScale: 1.4 } },
@@ -139,7 +163,8 @@ export type ObjKind =
   | "item" | "plot" | "greenhouse" | "zone" | "floorWood" | "stoneFloor"
   | "bed" | "bedroll" | "bigBed" | "hospital" | "grave" | "corpse"
   | "chair" | "recTable" | "well" | "workbench" | "forge"
-  | "school" | "windmill" | "monument" | "lighthouse" | "torch" | "lamp" | "totem";
+  | "school" | "windmill" | "monument" | "lighthouse" | "torch" | "lamp" | "totem"
+  | "chemin" | "route" | "rail" | "gare";
 
 export type TechId = "pierre" | "forge" | "meca" | "savoir" | "or";
 export type BuildCat = "structures" | "defense" | "vie" | "production" | "merveilles";
@@ -158,6 +183,10 @@ export const BUILD_DEFS: Record<string, BuildDef> = {
   watchtower: { id: "watchtower", name: "Mirador", short: "Mirador", cat: "structures", tech: "innate", cost: { wood: 8 }, hp: 100, desc: "Tour de guet : révèle le brouillard de guerre et étend le territoire (chasse comprise). Améliorable niv. 3 max.", block: 1, light: 6 },
   floorWood: { id: "floorWood", name: "Plancher", short: "Plancher", cat: "structures", tech: "innate", cost: { wood: 1 }, hp: 40, desc: "+15 % vitesse de déplacement sur la case.", block: 0, paint: true },
   stoneFloor: { id: "stoneFloor", name: "Dallage", short: "Dallage", cat: "structures", tech: "pierre", cost: { rock: 2 }, hp: 80, desc: "+15 % vitesse, très résistant.", block: 0, paint: true },
+  chemin: { id: "chemin", name: "Chemin de terre", short: "Chemin", cat: "structures", tech: "innate", cost: { wood: 1 }, hp: 30, desc: "Sentier battu : +60 % vitesse, on s'y fatigue deux fois moins. À tracer entre le camp et les lieux de récolte !", block: 0, paint: true },
+  route: { id: "route", name: "Route pavée", short: "Route", cat: "structures", tech: "pierre", cost: { rock: 2 }, hp: 120, desc: "Pavés solides : +120 % vitesse, fatigue quasi nulle.", block: 0, paint: true },
+  rail: { id: "rail", name: "Voie ferrée", short: "Rail", cat: "structures", tech: "forge", cost: { steel: 1, rock: 1 }, hp: 100, desc: "+200 % vitesse à pied, fatigue négligeable. Surtout : porte vos trains entre les gares.", block: 0, paint: true },
+  gare: { id: "gare", name: "Gare", short: "Gare", cat: "structures", tech: "meca", cost: { wood: 20, steel: 6, fer: 6 }, hp: 160, desc: "Terminus d'une ligne de train. Le train charge les ressources posées au sol autour de la gare et les livre à la gare suivante du réseau (posé sur ou relié par des rails).", block: 0 },
   wall: { id: "wall", name: "Mur de bois", short: "Mur bois", cat: "structures", tech: "innate", cost: { wood: 4 }, hp: 80, desc: "Clôture le camp, bloque la faune.", block: 1, paint: true },
   stoneWall: { id: "stoneWall", name: "Mur de pierre", short: "Mur pierre", cat: "structures", tech: "pierre", cost: { wood: 1, rock: 4 }, hp: 200, desc: "Solide rempart de pierre.", block: 1, paint: true },
   steelWall: { id: "steelWall", name: "Mur d'acier", short: "Mur acier", cat: "structures", tech: "forge", cost: { steel: 5 }, hp: 360, desc: "Quasi indestructible.", block: 1, paint: true },
@@ -194,7 +223,7 @@ export const BUILD_DEFS: Record<string, BuildDef> = {
 };
 
 export const BUILD_ORDER: string[] = [
-  "zone", "totem", "watchtower", "floorWood", "stoneFloor", "wall", "stoneWall", "steelWall", "door", "steelDoor",
+  "zone", "totem", "watchtower", "chemin", "route", "rail", "gare", "floorWood", "stoneFloor", "wall", "stoneWall", "steelWall", "door", "steelDoor",
   "trap", "trapIED", "turret",
   "campfire", "kitchen", "torch", "lamp", "bed", "bedroll", "bigBed", "hospital", "grave", "chair", "recTable",
   "plot", "greenhouse", "well", "workbench", "forge", "school", "windmill", "mine",
@@ -299,6 +328,8 @@ export interface GameState {
   reserved: Map<number, number>;
   resources: Record<Res, number>;
   tools: Record<ToolKind, number>;
+  carriers: Record<CarrierKind, number>;
+  trains: Train[];
   research: { points: number; current: TechId | null; done: TechId[] };
   fx: FxState;
   particles: { x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; size: number }[];
