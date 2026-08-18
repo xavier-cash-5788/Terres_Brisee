@@ -77,8 +77,18 @@ const BLOCKING: Record<string, number> = {
   wall: 1, stoneWall: 1, steelWall: 1,
   campfire: 1, kitchen: 1, turret: 1, greenhouse: 1,
   well: 1, workbench: 1, forge: 1, school: 1, windmill: 1, monument: 1, lighthouse: 1,
+  totem: 1,
   door: 2, steelDoor: 2,
 };
+
+/* -------- invalidation du cache de terrain (repousse naturelle) -------- */
+let terrainDirty = false;
+export function markTerrainDirty() { terrainDirty = true; }
+export function consumeTerrainDirty(): boolean {
+  const d = terrainDirty;
+  terrainDirty = false;
+  return d;
+}
 
 /** 5 régions : 4 quadrants + un anneau central. Détermine roche & minerai locaux. */
 export function regionOf(x: number, y: number): number {

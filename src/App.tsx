@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Baby, ChevronRight, Dices, FlaskConical, Hammer, Heart, HelpCircle,
-  Lock, Moon, Pause, Play, Skull, Sun, Swords, Users, Volume2, VolumeX, X,
+  Baby, ChevronRight, Dices, FlaskConical, Hammer, Heart, HelpCircle, ListChecks,
+  Lock, Moon, Pause, Play, Skull, Sun, Tent, Users, Volume2, VolumeX, X,
 } from "lucide-react";
 import {
   BUILD_DEFS, BUILD_ORDER, CAT_LABELS, DIFFICULTIES, RES_INFO, RES_ORDER, SEASONS,
@@ -9,7 +9,7 @@ import {
 } from "./game/types";
 import type { BuildCat, GameState, Pawn, Res, SkillKey, WorkKey } from "./game/types";
 import {
-  buildAt, cancelAt, createGame, demolish, randomColonyName, startResearch,
+  buildAt, cancelAt, createGame, demolish, randomColonyName, recallToCamp, startResearch,
   techUnlocked, tileInfo, toggleSound, update,
 } from "./game/engine";
 import { renderGame, renderMinimap } from "./game/render";
@@ -385,7 +385,7 @@ function Game(props: { storyteller: number; difficulty: number; colonyName: stri
   /* ---------- données dérivées ---------- */
   const gm = gameRef.current;
   const colonists = gm ? gm.pawns.filter((p) => p.team === "colony") : [];
-  const raiders = gm ? gm.pawns.filter((p) => p.team === "raider") : [];
+  const animals = gm ? gm.pawns.filter((p) => p.team === "animal") : [];
   const selPawn = sel !== null ? gm?.pawns.find((p) => p.id === sel) ?? null : null;
   const isNight = gm ? gm.hour >= 20 || gm.hour < 7 : false;
   const info = hover && gm ? tileInfo(gm, Math.max(0, Math.min(MAP_W - 1, hover.x)), Math.max(0, Math.min(MAP_H - 1, hover.y))) : null;
@@ -465,6 +465,11 @@ function Game(props: { storyteller: number; difficulty: number; colonyName: stri
           ))}
         </div>
 
+        <button title="Rappeler tous les colons au camp le plus proche" onClick={() => { sfx.play("click"); if (gameRef.current) recallToCamp(gameRef.current); }}
+          className="ml-1 flex h-9 items-center gap-1.5 rounded border border-[#33363d] bg-[#1e2126] px-2.5 text-[#a8a294] transition-colors hover:border-[#e09f3e] hover:text-[#f2ead2]">
+          <Tent size={15} className="text-[#e09f3e]" />
+          <span className="font-display text-[11px] font-extrabold uppercase tracking-wider">Rappeler</span>
+        </button>
         <button title="Son" onClick={() => { const on = toggleSound(); setSoundOn(on); }}
           className="ml-1 flex h-9 w-9 items-center justify-center rounded border border-[#33363d] bg-[#1e2126] text-[#a8a294] hover:text-[#e8e2d0]">
           {soundOn ? <Volume2 size={15} /> : <VolumeX size={15} />}
@@ -475,20 +480,24 @@ function Game(props: { storyteller: number; difficulty: number; colonyName: stri
         </button>
       </div>
 
-      {/* ======== alerte raid ======== */}
-      {gm && raiders.length > 0 && (
-        <div className="pointer-events-none absolute left-1/2 top-[64px] z-20 -translate-x-1/2">
-          <div className="animate-pulse-fast flex items-center gap-2 rounded border border-[#d95d4a] bg-[#3a1512f0] px-4 py-2 shadow-[0_0_24px_rgba(217,93,74,0.5)]">
-            <Swords size={16} className="text-[#ff8a70]" />
-            <span className="font-display text-[13px] font-extrabold uppercase tracking-widest text-[#ffb4a0]">
-              Raid — {raiders.length} pillard{raiders.length > 1 ? "s" : ""}
+      {/* ======== faune & événements ======== */}
+      {gm && animals.length > 0 && (
+        <div className="pointer-events-none absolute left-1/2 top-[64px] z-10 -translate-x-1/2">
+          <div className="flex items-center gap-2 rounded border border-[#6a5a38] bg-[#241f14e8] px-4 py-1.5 shadow-[0_4px_14px_rgba(0,0,0,0.4)]">
+            <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden>
+              <circle cx="6.5" cy="8" r="2.1" fill="#d9b98a" /><circle cx="12" cy="5.8" r="2.1" fill="#d9b98a" />
+              <circle cx="17.5" cy="8" r="2.1" fill="#d9b98a" />
+              <path d="M12 11c-3.2 0-5.7 2.7-5.7 5.6 0 1.7 1.3 2.7 2.9 2.7 1.1 0 1.9-.7 2.8-.7s1.7.7 2.8.7c1.6 0 2.9-1 2.9-2.7C17.7 13.7 15.2 11 12 11Z" fill="#d9b98a" />
+            </svg>
+            <span className="font-display text-[12px] font-bold tracking-wide text-[#e8d9ae]">
+              Faune — {animals.length} animal{animals.length > 1 ? "x" : ""} dans la région
             </span>
           </div>
         </div>
       )}
-      {gm && raiders.length === 0 && gm.day + 1.5 > gm.nextRaidDay && (
+      {gm && animals.length === 0 && gm.day + 1 > gm.nextWanderDay && (
         <div className="pointer-events-none absolute left-1/2 top-[64px] z-10 -translate-x-1/2 rounded border border-[#7a5a30] bg-[#2a2115e8] px-3 py-1.5 text-[11px] font-semibold text-[#e0b23e]">
-          Quelque chose se prépare à l'horizon…
+          Un vagabond approche de la colonie…
         </div>
       )}
 
@@ -533,7 +542,7 @@ function Game(props: { storyteller: number; difficulty: number; colonyName: stri
       {/* ======== onglets bas-gauche ======== */}
       <div className="absolute bottom-2.5 left-2.5 z-10 w-[400px] max-w-[calc(100vw-16px)]">
         <div className="flex gap-1">
-          {([["colons", "Colons", Users], ["construire", "Construire", Hammer], ["priorites", "Priorités", Swords], ["techno", "Techno", FlaskConical]] as [Tab, string, typeof Users][]).map(([id, label, Icon]) => (
+          {([["colons", "Colons", Users], ["construire", "Construire", Hammer], ["priorites", "Priorités", ListChecks], ["techno", "Techno", FlaskConical]] as [Tab, string, typeof Users][]).map(([id, label, Icon]) => (
             <button key={id} onClick={() => { setTab(id); sfx.play("click"); }}
               className={`flex h-9 items-center gap-1.5 rounded-t border border-b-0 px-3 text-[12px] font-bold transition-colors ${
                 tab === id ? "border-[#e09f3e] bg-[#23262d] text-[#e09f3e]" : "border-[#2e3238] bg-[#191c21cc] text-[#8f8a7a] hover:text-[#d8cfae]"}`}>

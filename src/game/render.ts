@@ -1,6 +1,6 @@
-import { ANIMAL_DEFS, BUILD_DEFS, MAP_H, MAP_W, RES_INFO, T, TILE } from "./types";
+import { ANIMAL_DEFS, BUILD_DEFS, CAMP_RADIUS, MAP_H, MAP_W, RES_INFO, T, TILE, TRAIL_ANIMAL_LIFE, TRAIL_COLONY_LIFE } from "./types";
 import type { GameState, GObj, ObjKind, Pawn, Res } from "./types";
-import { idx } from "./world";
+import { consumeTerrainDirty, idx } from "./world";
 
 export interface View { camX: number; camY: number; zoom: number; w: number; h: number; time: number }
 export interface RenderUI {
@@ -33,7 +33,7 @@ const TERRAIN_RGB: [number, number, number][] = [
 
 /* ---------------- terrain (une fois par partie) ---------------- */
 function ensureTerrain(s: GameState) {
-  if (terrainCanvas && terrainForSeed === s.seed) return;
+  if (terrainCanvas && terrainForSeed === s.seed && !consumeTerrainDirty()) return;
   terrainCanvas = document.createElement("canvas");
   terrainCanvas.width = MAP_W; terrainCanvas.height = MAP_H;
   const tctx = terrainCanvas.getContext("2d")!;
@@ -382,6 +382,24 @@ function drawStaticObj(ctx: CanvasRenderingContext2D, o: GObj) {
       ctx.fillRect(x, y + 0.48, 1, 0.04);
       break;
     }
+    case "totem": {
+      ctx.fillStyle = bp ? "rgba(217,151,59,0.35)" : "#6b4a2c";
+      ctx.fillRect(x + 0.41, y + 0.1, 0.18, 0.8);
+      if (!bp) {
+        ctx.fillStyle = "#e8c05b";
+        ctx.beginPath();
+        ctx.moveTo(x + 0.5, y + 0.1); ctx.lineTo(x + 0.63, y + 0.22);
+        ctx.lineTo(x + 0.5, y + 0.34); ctx.lineTo(x + 0.37, y + 0.22);
+        ctx.closePath(); ctx.fill();
+        ctx.fillStyle = "#c94f42";
+        ctx.fillRect(x + 0.43, y + 0.42, 0.14, 0.1);
+        ctx.fillStyle = "#8fb565";
+        ctx.fillRect(x + 0.43, y + 0.58, 0.14, 0.1);
+        ctx.fillStyle = "#4a6b96";
+        ctx.fillRect(x + 0.43, y + 0.74, 0.14, 0.09);
+      }
+      break;
+    }
     case "bedroll": {
       ctx.fillStyle = "#6d7a4c";
       ctx.fillRect(x + 0.18, y + 0.12, 0.64, 0.76);
@@ -545,6 +563,81 @@ function drawStaticObj(ctx: CanvasRenderingContext2D, o: GObj) {
 }
 
 /* ---------------- pions ---------------- */
+/* ---------------- animaux (quadrupèdes) ---------------- */
+function drawAnimal(ctx: CanvasRenderingContext2D, p: Pawn, time: number, selected: boolean) {
+  if (!p.species) return;
+  const def = ANIMAL_DEFS[p.species];
+  const x = p.fx, y = p.fy, sz = def.size;
+  const dir = p.px <= p.fx ? 1 : -1;
+  const step = p.path ? Math.sin(p.walk * 10) : 0;
+  const cy = y + 0.52;
+
+  ctx.fillStyle = "rgba(0,0,0,0.22)";
+  ctx.beginPath(); ctx.ellipse(x + 0.5, y + 0.82, 0.32 * sz, 0.09 * sz, 0, 0, 7); ctx.fill();
+
+  // pattes
+  ctx.fillStyle = def.body;
+  const lw = 0.07 * sz;
+  ctx.fillRect(x + 0.5 - 0.24 * sz + step * 0.05, cy + 0.02, lw, 0.22 * sz);
+  ctx.fillRect(x + 0.5 + 0.17 * sz - step * 0.05, cy + 0.02, lw, 0.22 * sz);
+  ctx.fillRect(x + 0.5 - 0.1 * sz - step * 0.05, cy + 0.02, lw, 0.19 * sz);
+  ctx.fillRect(x + 0.5 + 0.04 * sz + step * 0.05, cy + 0.02, lw, 0.19 * sz);
+
+  // corps + ventre
+  ctx.beginPath(); ctx.ellipse(x + 0.5, cy - 0.06, 0.34 * sz, 0.19 * sz, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = def.belly;
+  ctx.beginPath(); ctx.ellipse(x + 0.5, cy - 0.01, 0.25 * sz, 0.1 * sz, 0, 0, 7); ctx.fill();
+
+  // queue
+  ctx.fillStyle = def.body;
+  ctx.beginPath(); ctx.arc(x + 0.5 - dir * 0.36 * sz, cy - 0.12, 0.07 * sz, 0, 7); ctx.fill();
+
+  // tête
+  const hx = x + 0.5 + dir * 0.36 * sz;
+  const hy = cy - 0.18 - (p.species === "cerf" ? 0.1 : 0);
+  ctx.beginPath(); ctx.arc(hx, hy, 0.13 * sz, 0, 7); ctx.fill();
+
+  // oreilles / bois
+  if (p.species === "lievre") {
+    ctx.fillRect(hx - 0.05 * sz, hy - 0.26 * sz, 0.035 * sz, 0.16 * sz);
+    ctx.fillRect(hx + 0.015 * sz, hy - 0.26 * sz, 0.035 * sz, 0.16 * sz);
+  }
+  if (p.species === "cerf") {
+    ctx.strokeStyle = def.body;
+    ctx.lineWidth = 0.035;
+    ctx.beginPath();
+    ctx.moveTo(hx - 0.02 * sz, hy - 0.1 * sz); ctx.lineTo(hx + 0.05 * sz, hy - 0.32 * sz);
+    ctx.moveTo(hx + 0.01 * sz, hy - 0.22 * sz); ctx.lineTo(hx + 0.11 * sz, hy - 0.27 * sz);
+    ctx.moveTo(hx + 0.03 * sz, hy - 0.28 * sz); ctx.lineTo(hx - 0.03 * sz, hy - 0.36 * sz);
+    ctx.stroke();
+    ctx.lineWidth = 1;
+  }
+  if (p.species === "loup" || p.species === "ours") {
+    ctx.beginPath(); ctx.arc(hx - 0.08 * sz, hy - 0.11 * sz, 0.045 * sz, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(hx + 0.08 * sz, hy - 0.11 * sz, 0.045 * sz, 0, 7); ctx.fill();
+  }
+
+  // œil
+  ctx.fillStyle = "#1d1a16";
+  ctx.fillRect(hx + dir * 0.05 * sz, hy - 0.035 * sz, 0.03 * sz, 0.03 * sz);
+
+  // barre de vie
+  if (p.hp < p.maxHp) {
+    const w = 0.8 * sz;
+    ctx.fillStyle = "rgba(0,0,0,0.5)";
+    ctx.fillRect(x + 0.5 - w / 2, cy - 0.5 * sz, w, 0.07);
+    ctx.fillStyle = p.hp / p.maxHp > 0.5 ? "#8fb565" : "#e0b23e";
+    ctx.fillRect(x + 0.5 - w / 2, cy - 0.5 * sz, w * Math.max(0, p.hp / p.maxHp), 0.07);
+  }
+  if (selected) {
+    ctx.strokeStyle = "#e8c05b";
+    ctx.lineWidth = 0.06;
+    ctx.beginPath(); ctx.arc(x + 0.5, y + 0.55, 0.45 * sz + 0.1, 0, 7); ctx.stroke();
+    ctx.lineWidth = 1;
+  }
+  void time;
+}
+
 function drawPawn(ctx: CanvasRenderingContext2D, p: Pawn, time: number, selected: boolean) {
   if (p.team === "animal" && p.species) { drawAnimal(ctx, p, time, selected); return; }
   const x = p.fx, y = p.fy;
@@ -639,6 +732,48 @@ export function renderGame(ctx: CanvasRenderingContext2D, s: GameState, view: Vi
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(terrainCanvas!, 0, 0);
   ctx.drawImage(objCanvas!, 0, 0);
+
+  // ---- traces au sol (colons & animaux) ----
+  for (const t of s.trails.values()) {
+    if (t.x < x0 || t.x > x1 || t.y < y0 || t.y > y1) continue;
+    const life = t.team === "animal" ? TRAIL_ANIMAL_LIFE : TRAIL_COLONY_LIFE;
+    const a = 0.42 * (1 - t.age / life);
+    if (a <= 0.02) continue;
+    ctx.fillStyle = t.team === "animal" ? `rgba(165,83,63,${a.toFixed(3)})` : `rgba(96,68,40,${a.toFixed(3)})`;
+    ctx.fillRect(t.x + 0.33, t.y + 0.42, 0.14, 0.1);
+    ctx.fillRect(t.x + 0.53, t.y + 0.56, 0.14, 0.1);
+  }
+
+  // ---- zone d'action ----
+  if (s.workzone.size > 0) {
+    ctx.fillStyle = "rgba(122,180,110,0.10)";
+    for (const key of s.workzone) {
+      const [wx, wy] = key.split(",").map(Number);
+      if (wx < x0 || wx > x1 || wy < y0 || wy > y1) continue;
+      ctx.fillRect(wx, wy, 1, 1);
+    }
+    ctx.strokeStyle = "rgba(122,180,110,0.28)";
+    ctx.lineWidth = 0.04;
+    for (const key of s.workzone) {
+      const [wx, wy] = key.split(",").map(Number);
+      if (wx < x0 || wx > x1 || wy < y0 || wy > y1) continue;
+      if (!s.workzone.has(`${wx},${wy - 1}`)) { ctx.beginPath(); ctx.moveTo(wx, wy); ctx.lineTo(wx + 1, wy); ctx.stroke(); }
+      if (!s.workzone.has(`${wx},${wy + 1}`)) { ctx.beginPath(); ctx.moveTo(wx, wy + 1); ctx.lineTo(wx + 1, wy + 1); ctx.stroke(); }
+      if (!s.workzone.has(`${wx - 1},${wy}`)) { ctx.beginPath(); ctx.moveTo(wx, wy); ctx.lineTo(wx, wy + 1); ctx.stroke(); }
+      if (!s.workzone.has(`${wx + 1},${wy}`)) { ctx.beginPath(); ctx.moveTo(wx + 1, wy); ctx.lineTo(wx + 1, wy + 1); ctx.stroke(); }
+    }
+    ctx.lineWidth = 1;
+  }
+
+  // ---- cercles de camp (totems) ----
+  for (const o of s.objects.values()) {
+    if (o.kind !== "totem" || o.bp) continue;
+    if (o.x < x0 - CAMP_RADIUS || o.x > x1 + CAMP_RADIUS || o.y < y0 - CAMP_RADIUS || o.y > y1 + CAMP_RADIUS) continue;
+    ctx.strokeStyle = "rgba(232,192,91,0.26)";
+    ctx.lineWidth = 0.05;
+    ctx.beginPath(); ctx.arc(o.x + 0.5, o.y + 0.5, CAMP_RADIUS, 0, 7); ctx.stroke();
+    ctx.lineWidth = 1;
+  }
 
   // eau animée
   ctx.fillStyle = "rgba(160,200,235,0.28)";
@@ -815,7 +950,7 @@ export function renderMinimap(mm: HTMLCanvasElement, s: GameState, view: View) {
   mctx.clearRect(0, 0, S, S);
   mctx.drawImage(mmCanvas, 0, 0, S, S);
   for (const p of s.pawns) {
-    mctx.fillStyle = p.team === "raider" ? "#ff5a45" : p.age < 16 ? "#a8d878" : "#ffe9b0";
+    mctx.fillStyle = p.team === "animal" ? "#d9b98a" : p.age < 16 ? "#a8d878" : "#ffe9b0";
     mctx.fillRect(p.x * k - 1, p.y * k - 1, 2.4, 2.4);
   }
   mctx.strokeStyle = "rgba(232,226,208,0.8)";

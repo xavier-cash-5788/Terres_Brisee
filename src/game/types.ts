@@ -15,6 +15,12 @@ export const ADULT_AGE = 16;
 export const PREGNANCY_DAYS = 12;
 export const POP_CAP = 16;
 
+/** Rayon d'influence d'un totem de camp (cases). */
+export const CAMP_RADIUS = 10;
+/** Durée de vie des traces au sol, en jours simulés. */
+export const TRAIL_COLONY_LIFE = 4;
+export const TRAIL_ANIMAL_LIFE = 2.5;
+
 export const SEASONS = ["Printemps", "Été", "Automne", "Hiver"];
 
 export const T = { GRASS: 0, DIRT: 1, SAND: 2, WATER: 3, ROCK: 4 } as const;
@@ -79,7 +85,8 @@ export type ObjKind =
   | "item" | "plot" | "greenhouse" | "zone" | "floorWood" | "stoneFloor"
   | "bed" | "bedroll" | "bigBed" | "hospital" | "grave" | "corpse"
   | "chair" | "recTable" | "well" | "workbench" | "forge"
-  | "school" | "windmill" | "monument" | "lighthouse" | "torch" | "lamp";
+  | "school" | "windmill" | "monument" | "lighthouse" | "torch" | "lamp"
+  | "totem" | "workzone";
 
 export type ResLike = Res | "flower";
 
@@ -167,6 +174,7 @@ export type Job =
   | { type: "eat" }
   | { type: "sleep"; bedId: number | null }
   | { type: "fight"; targetId: number }
+  | { type: "track" }
   | { type: "wander" }
   | { type: "recreation"; seatId: number | null }
   | { type: "bury"; corpseId: number; graveId: number }
@@ -209,6 +217,8 @@ export interface BuildDef {
 
 export const BUILD_DEFS: Record<string, BuildDef> = {
   zone: { id: "zone", name: "Zone de stockage", short: "Stock", cat: "structures", tech: "innate", cost: {}, hp: 1, desc: "Les colons y entreposent les ressources. À tracer près du camp !", block: 0, paint: true },
+  totem: { id: "totem", name: "Totem de camp", short: "Totem", cat: "structures", tech: "innate", cost: { wood: 6, rock: 2 }, hp: 90, desc: "Fonde un camp (rayon 10 cases). Le premier est le camp de base, les suivants des avant-postes. Les colons s'y regroupent la nuit et le bouton « Rappeler » les y renvoie.", block: 1 },
+  workzone: { id: "workzone", name: "Zone d'action", short: "Action", cat: "structures", tech: "innate", cost: {}, hp: 1, desc: "À tracer pour limiter le travail (récolte, minage, chantiers) à ces cases. Transport et chasse restent libres. Sans zone tracée, toute la carte est ouverte.", block: 0, paint: true },
   floorWood: { id: "floorWood", name: "Plancher", short: "Plancher", cat: "structures", tech: "innate", cost: { wood: 1 }, hp: 40, desc: "+15 % vitesse de déplacement sur la case.", block: 0, paint: true },
   wall: { id: "wall", name: "Mur de bois", short: "Mur bois", cat: "structures", tech: "innate", cost: { wood: 4 }, hp: 80, desc: "Bloque les assaillants.", block: 1, paint: true },
   stoneWall: { id: "stoneWall", name: "Mur de pierre", short: "Mur pierre", cat: "structures", tech: "pierre", cost: { wood: 1, rock: 4 }, hp: 200, desc: "Solide rempart de pierre.", block: 1, paint: true },
@@ -321,6 +331,11 @@ export interface GameState {
   tileObj: Map<string, number>;
   nextId: number;
   stockpile: Set<string>;
+  /** Zone d'action : hors de ces cases, pas de récolte/construction (si au moins une case est tracée). */
+  workzone: Set<string>;
+  /** Traces au sol (colons & animaux), s'estompent avec le temps. */
+  trails: Map<string, { x: number; y: number; team: "colony" | "animal"; age: number }>;
+  regrowT: number;
   reserved: Map<number, number>;
   resources: Record<Res, number>;
   tools: Record<ToolKind, number>;
