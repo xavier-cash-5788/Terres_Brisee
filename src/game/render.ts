@@ -1,4 +1,4 @@
-import { ANIMAL_DEFS, BUILD_DEFS, CAMP_RADIUS, MAP_H, MAP_W, RES_INFO, T, TILE, TRAIL_ANIMAL_LIFE, TRAIL_COLONY_LIFE } from "./types";
+import { ANIMAL_DEFS, BUILD_DEFS, MAP_H, MAP_W, RES_INFO, T, TILE, TOTEM_RADIUS, TOWER_VISION, TRAIL_ANIMAL_LIFE, TRAIL_COLONY_LIFE } from "./types";
 import type { GameState, GObj, ObjKind, Pawn, Res } from "./types";
 import { consumeTerrainDirty, idx } from "./world";
 
@@ -8,6 +8,28 @@ export interface RenderUI {
   build: string | null;
   demolish: boolean;
   selectedId: number | null;
+  selTile: { x: number; y: number } | null;
+}
+
+/* ---------------- brouillard de guerre ---------------- */
+let fogCanvas: HTMLCanvasElement | null = null;
+let fogVersion = -1, fogSeed = -1;
+function ensureFog(s: GameState) {
+  if (fogCanvas && fogVersion === s.seenVersion && fogSeed === s.seed) return;
+  if (!fogCanvas) fogCanvas = document.createElement("canvas");
+  fogCanvas.width = MAP_W; fogCanvas.height = MAP_H;
+  const fctx = fogCanvas.getContext("2d")!;
+  const img = fctx.createImageData(MAP_W, MAP_H);
+  const d = img.data;
+  for (let i = 0; i < s.seen.length; i++) {
+    const o = i * 4;
+    if (!s.seen[i]) {
+      const n = ((i * 2654435761) >>> 0) % 16;
+      d[o] = 8 + n * 0.5; d[o + 1] = 11 + n * 0.5; d[o + 2] = 17 + n * 0.6; d[o + 3] = 247;
+    } else d[o + 3] = 0;
+  }
+  fctx.putImageData(img, 0, 0);
+  fogVersion = s.seenVersion; fogSeed = s.seed;
 }
 
 /* ---------------- caches ---------------- */
@@ -400,6 +422,36 @@ function drawStaticObj(ctx: CanvasRenderingContext2D, o: GObj) {
       }
       break;
     }
+    case "watchtower": {
+      if (bp) { ctx.fillStyle = "rgba(217,151,59,0.35)"; ctx.fillRect(x + 0.2, y + 0.3, 0.6, 0.6); break; }
+      // pieds
+      ctx.fillStyle = "#5c4022";
+      ctx.fillRect(x + 0.22, y + 0.4, 0.1, 0.55);
+      ctx.fillRect(x + 0.68, y + 0.4, 0.1, 0.55);
+      ctx.fillRect(x + 0.32, y + 0.55, 0.07, 0.4);
+      ctx.fillRect(x + 0.61, y + 0.55, 0.07, 0.4);
+      // plateforme
+      ctx.fillStyle = "#7a5a34";
+      ctx.fillRect(x + 0.14, y + 0.32, 0.72, 0.14);
+      // cabine
+      ctx.fillStyle = "#8a6a42";
+      ctx.fillRect(x + 0.28, y + 0.14, 0.44, 0.2);
+      ctx.fillStyle = "#2c2016";
+      ctx.fillRect(x + 0.36, y + 0.18, 0.28, 0.1);
+      // toit
+      ctx.fillStyle = "#4a3420";
+      ctx.beginPath();
+      ctx.moveTo(x + 0.2, y + 0.14); ctx.lineTo(x + 0.5, y - 0.02); ctx.lineTo(x + 0.8, y + 0.14);
+      ctx.closePath(); ctx.fill();
+      // lanterne
+      ctx.fillStyle = "#f0c95b";
+      ctx.fillRect(x + 0.78, y + 0.36, 0.09, 0.1);
+      // échelle
+      ctx.fillStyle = "#4a3a24";
+      ctx.fillRect(x + 0.46, y + 0.46, 0.03, 0.5);
+      ctx.fillRect(x + 0.53, y + 0.46, 0.03, 0.5);
+      break;
+    }
     case "bedroll": {
       ctx.fillStyle = "#6d7a4c";
       ctx.fillRect(x + 0.18, y + 0.12, 0.64, 0.76);
@@ -736,6 +788,7 @@ export function renderGame(ctx: CanvasRenderingContext2D, s: GameState, view: Vi
   // ---- traces au sol (colons & animaux) ----
   for (const t of s.trails.values()) {
     if (t.x < x0 || t.x > x1 || t.y < y0 || t.y > y1) continue;
+    if (!s.seen[idx(t.x, t.y)]) continue;
     const life = t.team === "animal" ? TRAIL_ANIMAL_LIFE : TRAIL_COLONY_LIFE;
     const a = 0.42 * (1 - t.age / life);
     if (a <= 0.02) continue;
@@ -744,35 +797,28 @@ export function renderGame(ctx: CanvasRenderingContext2D, s: GameState, view: Vi
     ctx.fillRect(t.x + 0.53, t.y + 0.56, 0.14, 0.1);
   }
 
-  // ---- zone d'action ----
-  if (s.workzone.size > 0) {
-    ctx.fillStyle = "rgba(122,180,110,0.10)";
-    for (const key of s.workzone) {
-      const [wx, wy] = key.split(",").map(Number);
-      if (wx < x0 || wx > x1 || wy < y0 || wy > y1) continue;
-      ctx.fillRect(wx, wy, 1, 1);
-    }
-    ctx.strokeStyle = "rgba(122,180,110,0.28)";
-    ctx.lineWidth = 0.04;
-    for (const key of s.workzone) {
-      const [wx, wy] = key.split(",").map(Number);
-      if (wx < x0 || wx > x1 || wy < y0 || wy > y1) continue;
-      if (!s.workzone.has(`${wx},${wy - 1}`)) { ctx.beginPath(); ctx.moveTo(wx, wy); ctx.lineTo(wx + 1, wy); ctx.stroke(); }
-      if (!s.workzone.has(`${wx},${wy + 1}`)) { ctx.beginPath(); ctx.moveTo(wx, wy + 1); ctx.lineTo(wx + 1, wy + 1); ctx.stroke(); }
-      if (!s.workzone.has(`${wx - 1},${wy}`)) { ctx.beginPath(); ctx.moveTo(wx, wy); ctx.lineTo(wx, wy + 1); ctx.stroke(); }
-      if (!s.workzone.has(`${wx + 1},${wy}`)) { ctx.beginPath(); ctx.moveTo(wx + 1, wy); ctx.lineTo(wx + 1, wy + 1); ctx.stroke(); }
-    }
-    ctx.lineWidth = 1;
-  }
-
-  // ---- cercles de camp (totems) ----
+  // ---- cercles de territoire : totems (or) & miradors (turquoise) ----
   for (const o of s.objects.values()) {
-    if (o.kind !== "totem" || o.bp) continue;
-    if (o.x < x0 - CAMP_RADIUS || o.x > x1 + CAMP_RADIUS || o.y < y0 - CAMP_RADIUS || o.y > y1 + CAMP_RADIUS) continue;
-    ctx.strokeStyle = "rgba(232,192,91,0.26)";
-    ctx.lineWidth = 0.05;
-    ctx.beginPath(); ctx.arc(o.x + 0.5, o.y + 0.5, CAMP_RADIUS, 0, 7); ctx.stroke();
-    ctx.lineWidth = 1;
+    if (o.bp) continue;
+    if (o.kind === "totem") {
+      const r = TOTEM_RADIUS[Math.min(2, Math.max(0, (o.level ?? 1) - 1))];
+      if (o.x < x0 - r || o.x > x1 + r || o.y < y0 - r || o.y > y1 + r) continue;
+      ctx.strokeStyle = "rgba(232,192,91,0.34)";
+      ctx.lineWidth = 0.07;
+      ctx.beginPath(); ctx.arc(o.x + 0.5, o.y + 0.5, r, 0, 7); ctx.stroke();
+      ctx.fillStyle = "rgba(232,192,91,0.045)";
+      ctx.beginPath(); ctx.arc(o.x + 0.5, o.y + 0.5, r, 0, 7); ctx.fill();
+      ctx.lineWidth = 1;
+    } else if (o.kind === "watchtower") {
+      const r = TOWER_VISION[Math.min(2, Math.max(0, (o.level ?? 1) - 1))];
+      if (o.x < x0 - r || o.x > x1 + r || o.y < y0 - r || o.y > y1 + r) continue;
+      ctx.strokeStyle = "rgba(127,217,201,0.22)";
+      ctx.lineWidth = 0.05;
+      ctx.setLineDash([0.4, 0.4]);
+      ctx.beginPath(); ctx.arc(o.x + 0.5, o.y + 0.5, r, 0, 7); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.lineWidth = 1;
+    }
   }
 
   // eau animée
@@ -806,6 +852,7 @@ export function renderGame(ctx: CanvasRenderingContext2D, s: GameState, view: Vi
   const sorted = [...s.pawns].sort((a, b) => a.fy - b.fy);
   for (const p of sorted) {
     if (p.fx < x0 - 1 || p.fx > x1 + 1 || p.fy < y0 - 1 || p.fy > y1 + 1) continue;
+    if (p.team === "animal" && !s.seen[idx(Math.round(p.fx), Math.round(p.fy))]) continue;
     drawPawn(ctx, p, time, ui.selectedId === p.id);
   }
 
@@ -845,6 +892,19 @@ export function renderGame(ctx: CanvasRenderingContext2D, s: GameState, view: Vi
       ctx.lineWidth = 1;
     }
   }
+
+  // objet sélectionné
+  if (ui.selTile) {
+    ctx.strokeStyle = "#e8c05b";
+    ctx.lineWidth = 0.08;
+    ctx.strokeRect(ui.selTile.x + 0.02, ui.selTile.y + 0.02, 0.96, 0.96);
+    ctx.lineWidth = 1;
+  }
+
+  // brouillard de guerre
+  ensureFog(s);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(fogCanvas!, 0, 0);
 
   ctx.restore();
 
@@ -925,7 +985,7 @@ function terrainWalkableIdx(s: GameState, x: number, y: number): boolean {
 export function renderMinimap(mm: HTMLCanvasElement, s: GameState, view: View) {
   ensureTerrain(s);
   const mctx = mm.getContext("2d")!;
-  const sig = `${s.tileObj.size}|${s.nextId}|${s.stockpile.size}`;
+  const sig = `${s.tileObj.size}|${s.nextId}|${s.stockpile.size}|${s.seenVersion}`;
   if (!mmCanvas || mmSig !== sig) {
     if (!mmCanvas) { mmCanvas = document.createElement("canvas"); mmCanvas.width = MAP_W; mmCanvas.height = MAP_H; }
     const c = mmCanvas.getContext("2d")!;
@@ -950,9 +1010,15 @@ export function renderMinimap(mm: HTMLCanvasElement, s: GameState, view: View) {
   mctx.clearRect(0, 0, S, S);
   mctx.drawImage(mmCanvas, 0, 0, S, S);
   for (const p of s.pawns) {
+    if (p.team === "animal" && !s.seen[idx(p.x, p.y)]) continue;
     mctx.fillStyle = p.team === "animal" ? "#d9b98a" : p.age < 16 ? "#a8d878" : "#ffe9b0";
     mctx.fillRect(p.x * k - 1, p.y * k - 1, 2.4, 2.4);
   }
+  // brouillard sur la minimap
+  mctx.fillStyle = "rgba(8,10,16,0.95)";
+  for (let y = 0; y < MAP_H; y += 4)
+    for (let x = 0; x < MAP_W; x += 4)
+      if (!s.seen[idx(x, y)]) mctx.fillRect(x * k, y * k, 4 * k + 0.5, 4 * k + 0.5);
   mctx.strokeStyle = "rgba(232,226,208,0.8)";
   mctx.lineWidth = 1;
   mctx.strokeRect(view.camX * k, view.camY * k, (view.w / view.zoom) * k, (view.h / view.zoom) * k);

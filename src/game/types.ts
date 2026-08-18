@@ -21,6 +21,25 @@ export const CAMP_RADIUS = 10;
 export const TRAIL_COLONY_LIFE = 4;
 export const TRAIL_ANIMAL_LIFE = 2.5;
 
+/* ===================== CAMPS / MIRADORS / STOCK ===================== */
+/** Rayon du cercle de camp d'un totem selon son niveau (1-3). */
+export const TOTEM_RADIUS = [10, 14, 18];
+/** Rayon de vision (brouillard + territoire de chasse) d'un mirador selon son niveau. */
+export const TOWER_VISION = [16, 24, 32];
+/** Vision d'un colon (brouillard). */
+export const PAWN_VISION = 6;
+/** Coût pour passer au niveau 2 puis 3 (index 0 inutilisé). */
+export const UPGRADE_COSTS: Record<"totem" | "watchtower", Partial<Record<Res, number>>[]> = {
+  totem: [{}, { rock: 12, wood: 12 }, { rock: 24, steel: 8, wood: 12 }],
+  watchtower: [{}, { wood: 10 }, { wood: 14, steel: 5 }],
+};
+/** Niveaux de stockage global : capacité + coût pour atteindre ce niveau. */
+export const STORAGE_LEVELS: { cap: number; cost: Partial<Record<Res, number>> }[] = [
+  { cap: 400, cost: {} },
+  { cap: 900, cost: { wood: 30, rock: 15 } },
+  { cap: 1600, cost: { wood: 40, rock: 30, steel: 10 } },
+];
+
 export const SEASONS = ["Printemps", "Été", "Automne", "Hiver"];
 
 export const T = { GRASS: 0, DIRT: 1, SAND: 2, WATER: 3, ROCK: 4 } as const;
@@ -86,12 +105,13 @@ export type ObjKind =
   | "bed" | "bedroll" | "bigBed" | "hospital" | "grave" | "corpse"
   | "chair" | "recTable" | "well" | "workbench" | "forge"
   | "school" | "windmill" | "monument" | "lighthouse" | "torch" | "lamp"
-  | "totem" | "workzone";
+  | "totem" | "watchtower";
 
 export type ResLike = Res | "flower";
 
 export interface GObj {
   id: number; kind: ObjKind; x: number; y: number; hp: number; maxHp: number;
+  level?: number;
   amount?: number; res?: ResLike;
   bp?: { def: string; work: number; workMax: number };
   plotState?: 0 | 1 | 2; growth?: number; seedDay?: number;
@@ -175,6 +195,7 @@ export type Job =
   | { type: "sleep"; bedId: number | null }
   | { type: "fight"; targetId: number }
   | { type: "track" }
+  | { type: "explore" }
   | { type: "wander" }
   | { type: "recreation"; seatId: number | null }
   | { type: "bury"; corpseId: number; graveId: number }
@@ -217,8 +238,8 @@ export interface BuildDef {
 
 export const BUILD_DEFS: Record<string, BuildDef> = {
   zone: { id: "zone", name: "Zone de stockage", short: "Stock", cat: "structures", tech: "innate", cost: {}, hp: 1, desc: "Les colons y entreposent les ressources. À tracer près du camp !", block: 0, paint: true },
-  totem: { id: "totem", name: "Totem de camp", short: "Totem", cat: "structures", tech: "innate", cost: { wood: 6, rock: 2 }, hp: 90, desc: "Fonde un camp (rayon 10 cases). Le premier est le camp de base, les suivants des avant-postes. Les colons s'y regroupent la nuit et le bouton « Rappeler » les y renvoie.", block: 1 },
-  workzone: { id: "workzone", name: "Zone d'action", short: "Action", cat: "structures", tech: "innate", cost: {}, hp: 1, desc: "À tracer pour limiter le travail (récolte, minage, chantiers) à ces cases. Transport et chasse restent libres. Sans zone tracée, toute la carte est ouverte.", block: 0, paint: true },
+  totem: { id: "totem", name: "Totem de camp", short: "Totem", cat: "structures", tech: "innate", cost: { wood: 6, rock: 2 }, hp: 90, desc: "Fonde un camp : vos colons vivent et travaillent dans son cercle (rayon 10) et n'ont PAS le droit d'en sortir. Améliorez-le (niv. 3 max) pour agrandir le territoire.", block: 1 },
+  watchtower: { id: "watchtower", name: "Mirador", short: "Mirador", cat: "structures", tech: "innate", cost: { wood: 8 }, hp: 100, desc: "Tour de guet : révèle le brouillard (vision 16) et étend le territoire de chasse. Placez-le en lisière du camp pour repousser les frontières. Améliorable niv. 3 max.", block: 1, light: 6 },
   floorWood: { id: "floorWood", name: "Plancher", short: "Plancher", cat: "structures", tech: "innate", cost: { wood: 1 }, hp: 40, desc: "+15 % vitesse de déplacement sur la case.", block: 0, paint: true },
   wall: { id: "wall", name: "Mur de bois", short: "Mur bois", cat: "structures", tech: "innate", cost: { wood: 4 }, hp: 80, desc: "Bloque les assaillants.", block: 1, paint: true },
   stoneWall: { id: "stoneWall", name: "Mur de pierre", short: "Mur pierre", cat: "structures", tech: "pierre", cost: { wood: 1, rock: 4 }, hp: 200, desc: "Solide rempart de pierre.", block: 1, paint: true },
@@ -331,11 +352,14 @@ export interface GameState {
   tileObj: Map<string, number>;
   nextId: number;
   stockpile: Set<string>;
-  /** Zone d'action : hors de ces cases, pas de récolte/construction (si au moins une case est tracée). */
-  workzone: Set<string>;
   /** Traces au sol (colons & animaux), s'estompent avec le temps. */
   trails: Map<string, { x: number; y: number; team: "colony" | "animal"; age: number }>;
   regrowT: number;
+  /** Brouillard de guerre : 1 = case déjà explorée. */
+  seen: Uint8Array;
+  seenVersion: number;
+  /** Niveau global du stockage (1-3). */
+  storageLevel: number;
   reserved: Map<number, number>;
   resources: Record<Res, number>;
   tools: Record<ToolKind, number>;

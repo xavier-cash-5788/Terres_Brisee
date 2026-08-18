@@ -12,7 +12,10 @@ import {
   adjacentFree, blockValue, dist, findPath, genTerrain, idx, inMap,
   markTerrainDirty, mulberry32, nearestFreeNear, rebuildBlock, regionOf, setBlockAt, terrainWalkable,
 } from "./world";
-import { T, TRAIL_ANIMAL_LIFE, TRAIL_COLONY_LIFE } from "./types";
+import {
+  PAWN_VISION, STORAGE_LEVELS, T, TOTEM_RADIUS, TOWER_VISION,
+  TRAIL_ANIMAL_LIFE, TRAIL_COLONY_LIFE, UPGRADE_COSTS,
+} from "./types";
 import { sfx } from "./audio";
 
 const rand = Math.random;
@@ -227,7 +230,6 @@ function makeObj(s: GameState, kind: ObjKind, x: number, y: number, extra: Parti
   const o: GObj = { id: s.nextId++, kind, x, y, hp: 30, maxHp: 30, ...extra };
   s.objects.set(o.id, o);
   s.tileObj.set(`${x},${y}`, o.id);
-  if (kind === "workzone") s.workzone.add(`${x},${y}`);
   const bv = blockValue(o);
   if (bv) setBlockAt(s, x, y, bv);
   return o;
@@ -237,7 +239,6 @@ function removeObject(s: GameState, id: number) {
   if (!o) return;
   s.objects.delete(id);
   if (s.tileObj.get(`${o.x},${o.y}`) === id) s.tileObj.delete(`${o.x},${o.y}`);
-  if (o.kind === "workzone") s.workzone.delete(`${o.x},${o.y}`);
   if (blockValue(o)) setBlockAt(s, o.x, o.y, 0);
   s.reserved.delete(id);
   recomputeFx(s);
@@ -290,7 +291,8 @@ export function createGame(storytellerIdx: number, diffIdx: number, colonyName: 
     fx: { agri: 0, cons: 0, mine: 0, allWork: 0, mood: 0, wander: 1, heal: 1, research: 1, cook: 1, school: false, forge: false },
     particles: [], shake: 0, flash: 0,
     nextWanderDay: 0, coupleT: 60, researchT: 0, animalT: 0, warnT: 0,
-    workzone: new Set(), trails: new Map(), regrowT: 0,
+    trails: new Map(), regrowT: 0,
+    seen: new Uint8Array(MAP_W * MAP_H), seenVersion: 0, storageLevel: 1,
     logs: [], kills: 0, wealth: 0, spawn, gameOver: null,
   };
 
@@ -391,10 +393,18 @@ export function createGame(storytellerIdx: number, diffIdx: number, colonyName: 
   const st = STORYTELLERS[storytellerIdx];
   s.nextWanderDay = st.wanderEvery[0] + rng() * (st.wanderEvery[1] - st.wanderEvery[0]);
 
+  // camp de départ : totem + mirador déjà construits
+  makeObj(s, "totem", spawn.x, spawn.y, { hp: 90, maxHp: 90, level: 1 });
+  const tw = nearestFreeNear(s, spawn.x + 4, spawn.y - 2, "colony", 3) ?? { x: spawn.x + 3, y: spawn.y };
+  makeObj(s, "watchtower", tw.x, tw.y, { hp: 100, maxHp: 100, level: 1 });
+  reveal(s, spawn.x + 0.5, spawn.y + 0.5, 14);
+  reveal(s, tw.x + 0.5, tw.y + 0.5, TOWER_VISION[0]);
+
   // faune initiale
   seedAnimals(s, 26);
 
   addLog(s, `La colonie « ${s.colonyName} » est fondée.`, "good");
+  addLog(s, `Un totem et un mirador marquent le camp de base — vos colons vivent dans leur cercle.`, "info");
   addLog(s, `${st.name} ${st.title.toLowerCase()} veillera sur votre histoire.`, "info");
   return s;
 }
@@ -418,8 +428,45 @@ function addTrail(s: GameState, x: number, y: number, team: "colony" | "animal")
   }
   s.trails.set(`${x},${y}`, { x, y, team, age: 0 });
 }
-/** Zone d'action : si au moins une case est tracée, le travail n'a lieu que dedans. */
-const inZone = (s: GameState, x: number, y: number) => s.workzone.size === 0 || s.workzone.has(`${x},${y}`);
+/* ============================ Brouillard & territoire ============================ */
+/** Révèle le brouillard autour d'un point. */
+function reveal(s: GameState, cx: number, cy: number, r: number) {
+  let changed = false;
+  const r2 = r * r;
+  for (let y = Math.max(0, Math.floor(cy - r)); y <= Math.min(MAP_H - 1, Math.ceil(cy + r)); y++) {
+    for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(MAP_W - 1, Math.ceil(cx + r)); x++) {
+      const dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+      if (dx * dx + dy * dy > r2) continue;
+      const i = idx(x, y);
+      if (!s.seen[i]) { s.seen[i] = 1; changed = true; }
+    }
+  }
+  if (changed) s.seenVersion++;
+}
+const isSeen = (s: GameState, x: number, y: number) => !!s.seen[idx(x, y)];
+
+const totemRadius = (o: GObj) => TOTEM_RADIUS[Math.min(2, Math.max(0, (o.level ?? 1) - 1))];
+const towerVision = (o: GObj) => TOWER_VISION[Math.min(2, Math.max(0, (o.level ?? 1) - 1))];
+
+/**
+ * Territoire autorisé : un colon ne peut pas sortir des cercles de totems et de
+ * miradors (ni de la clairière de départ tant que rien n'est construit).
+ */
+function inBounds(s: GameState, x: number, y: number): boolean {
+  let hasCircle = false;
+  for (const o of s.objects.values()) {
+    if (o.bp) continue;
+    if (o.kind === "totem") {
+      hasCircle = true;
+      if (dist(x, y, o.x, o.y) <= totemRadius(o)) return true;
+    } else if (o.kind === "watchtower") {
+      hasCircle = true;
+      if (dist(x, y, o.x, o.y) <= towerVision(o)) return true;
+    }
+  }
+  if (!hasCircle) return dist(x, y, s.spawn.x, s.spawn.y) <= 14;
+  return false;
+}
 
 function colonyCenter(s: GameState): { x: number; y: number } {
   const camps = campsOf(s);
@@ -444,6 +491,7 @@ function freeBed(s: GameState): GObj | null {
   const c = colonyCenter(s);
   for (const o of s.objects.values()) {
     if ((o.kind !== "bed" && o.kind !== "bedroll" && o.kind !== "bigBed" && o.kind !== "hospital") || o.bp) continue;
+    if (!inBounds(s, o.x, o.y)) continue;
     const cap = o.kind === "bigBed" ? 2 : 1;
     if ((o.sleepers ?? []).length >= cap) continue;
     const d = dist(o.x, o.y, c.x, c.y);
@@ -503,15 +551,16 @@ function findJob(s: GameState, p: Pawn) {
     return;
   }
 
-  // — chasse (à vue, ou en suivant les traces animales) —
+  // — chasse (à vue, ou en suivant les traces animales — dans le territoire) —
   if (p.works.fight) {
     let target: Pawn | null = null, td = 1e9;
     for (const q of s.pawns) {
       if (q.team !== "animal" || q.dead) continue;
+      if (!isSeen(s, q.x, q.y) || !inBounds(s, q.x, q.y)) continue;
       const d = dist(q.x, q.y, p.x, p.y);
       if (d < td) { td = d; target = q; }
     }
-    if (target && td < 50 && goto(s, p, target.x, target.y)) {
+    if (target && td < 60 && goto(s, p, target.x, target.y)) {
       p.job = { type: "fight", targetId: target.id }; p.stateLabel = "Chasse"; return;
     }
     if (!target) {
@@ -519,6 +568,7 @@ function findJob(s: GameState, p: Pawn) {
       let fresh: { x: number; y: number } | null = null, ba = 1e9;
       for (const t of s.trails.values()) {
         if (t.team !== "animal" || t.age > 1.2) continue;
+        if (!inBounds(s, t.x, t.y)) continue;
         const d = dist(t.x, t.y, p.x, p.y);
         if (d > 3 && d < 70 && t.age < ba) { ba = t.age; fresh = t; }
       }
@@ -567,7 +617,7 @@ function findJob(s: GameState, p: Pawn) {
     let best: GObj | null = null, bd = 1e9;
     for (const o of s.objects.values()) {
       if (!o.bp || s.reserved.has(o.id)) continue;
-      if (!inZone(s, o.x, o.y)) continue;
+      if (!inBounds(s, o.x, o.y)) continue;
       const d = dist(o.x, o.y, p.x, p.y);
       if (d < bd) { bd = d; best = o; }
     }
@@ -610,6 +660,7 @@ function findJob(s: GameState, p: Pawn) {
       const priority = isFlower || r === "food" || r === "steel" || r === "sapling" ||
         (ORE_ORDER as string[]).includes(r) || (STONE_ORDER as string[]).includes(r);
       if (!priority && s.resources.food < 4) continue;
+      if (!inBounds(s, o.x, o.y)) continue;
       const d = dist(o.x, o.y, p.x, p.y);
       if (d < bd) { bd = d; best = o; }
     }
@@ -638,7 +689,7 @@ function findJob(s: GameState, p: Pawn) {
       }
       else continue;
       if (s.reserved.has(o.id)) continue;
-      if (!inZone(s, o.x, o.y)) continue;
+      if (!inBounds(s, o.x, o.y) || !isSeen(s, o.x, o.y)) continue;
       const d = dist(o.x, o.y, p.x, p.y);
       if (d > 90) continue;
       const prio = o.kind === "plot" || o.kind === "greenhouse" ? 3 : o.kind === "bush" || o.kind === "flower" ? 2 : 1;
@@ -673,21 +724,72 @@ function findJob(s: GameState, p: Pawn) {
     }
   }
 
-  // — errer —
+  // — jamais inactif : occupations productives par défaut —
+  // 1. glaner les ressources qui traînent
+  if (p.works.haul && !p.carry && s.stockpile.size > 0 && storageUsed(s) < storageCap(s)) {
+    const item = nearestOf(s, p, (o) => o.kind === "item" && !o.bp && !s.reserved.has(o.id) && o.res !== "flower" && inBounds(s, o.x, o.y), 16);
+    if (item && goto(s, p, item.x, item.y)) {
+      s.reserved.set(item.id, p.id);
+      p.job = { type: "haul", objId: item.id }; p.stateLabel = "Glane des ressources"; return;
+    }
+  }
+  // 2. cueillir à proximité
+  if (p.works.forage) {
+    const bush = nearestOf(s, p, (o) => (o.kind === "bush" || o.kind === "flower") && !o.bp && !!o.hasBerries && !s.reserved.has(o.id) && inBounds(s, o.x, o.y), 16);
+    if (bush) {
+      const adj = adjacentFree(s, bush.x, bush.y, "colony");
+      if (adj && goto(s, p, adj.x, adj.y)) {
+        s.reserved.set(bush.id, p.id);
+        p.job = { type: "work", objId: bush.id }; p.stateLabel = "Cueille aux alentours"; return;
+      }
+    }
+  }
+  // 3. semer les parcelles libres proches
+  if (p.works.grow) {
+    const plot = nearestOf(s, p, (o) => (o.kind === "plot" || o.kind === "greenhouse") && !o.bp && o.plotState === 0 && !s.reserved.has(o.id) && inBounds(s, o.x, o.y), 16);
+    if (plot) {
+      const adj = adjacentFree(s, plot.x, plot.y, "colony");
+      if (adj && goto(s, p, adj.x, adj.y)) {
+        s.reserved.set(plot.id, p.id);
+        p.job = { type: "work", objId: plot.id }; p.stateLabel = "Sème au camp"; return;
+      }
+    }
+  }
+  // 4. explorer le brouillard (révèle la carte)
+  const exp = findExploreTarget(s, p);
+  if (exp && goto(s, p, exp.x, exp.y)) {
+    p.job = { type: "explore" }; p.stateLabel = "Explore la région"; return;
+  }
+
+  // 5. patrouiller dans le camp
   p.job = { type: "wander" };
-  p.stateLabel = child ? "Joue dehors" : "Inactif";
+  p.stateLabel = child ? "Joue au camp" : "Patrouille au camp";
+}
+
+/** Une case inexplorée, dans le territoire, pas trop loin. */
+function findExploreTarget(s: GameState, p: Pawn): { x: number; y: number } | null {
+  let best: { x: number; y: number } | null = null, bd = 1e9;
+  for (let i = 0; i < 90; i++) {
+    const a = rand() * Math.PI * 2, rr = 6 + rand() * 22;
+    const x = Math.round(p.x + Math.cos(a) * rr), y = Math.round(p.y + Math.sin(a) * rr);
+    if (!inMap(x, y) || s.seen[idx(x, y)] || !inBounds(s, x, y)) continue;
+    if (!terrainWalkable(s.terrain[idx(x, y)])) continue;
+    const d = dist(x, y, p.x, p.y);
+    if (d < bd) { bd = d; best = { x, y }; }
+  }
+  return best;
 }
 
 function findChildJob(s: GameState, p: Pawn) {
   if (p.needs.recreation < 0.8) {
-    const seat = nearestOf(s, p, (o) => (o.kind === "chair" || o.kind === "recTable") && !o.bp && !s.reserved.has(o.id), 60);
+    const seat = nearestOf(s, p, (o) => (o.kind === "chair" || o.kind === "recTable") && !o.bp && !s.reserved.has(o.id) && inBounds(s, o.x, o.y), 60);
     if (seat && goto(s, p, seat.x, seat.y)) {
       s.reserved.set(seat.id, p.id);
       p.job = { type: "recreation", seatId: seat.id }; p.stateLabel = "Joue"; return;
     }
   }
   p.job = { type: "wander" };
-  p.stateLabel = "Joue dehors";
+  p.stateLabel = "Joue au camp";
 }
 
 /* ============================ Déplacement ============================ */
@@ -705,6 +807,8 @@ function speedOf(s: GameState, p: Pawn): number {
 function moveAlong(s: GameState, p: Pawn, dt: number): boolean {
   if (!p.path || p.pi >= p.path.length) { p.path = null; return false; }
   const n = p.path[p.pi];
+  // un colon ne franchit jamais la limite du territoire
+  if (p.team === "colony" && !inBounds(s, n.x, n.y)) { p.path = null; return false; }
   const dx = n.x - p.fx, dy = n.y - p.fy;
   const d = Math.hypot(dx, dy);
   const sp = speedOf(s, p) * dt;
@@ -861,6 +965,10 @@ function completeBuild(s: GameState, o: GObj) {
   if (o.kind === "zone") s.stockpile.add(`${o.x},${o.y}`);
   if (o.kind === "plot" || o.kind === "greenhouse") o.plotState = 0;
   if (o.kind === "bed" || o.kind === "bedroll" || o.kind === "bigBed" || o.kind === "hospital") o.sleepers = [];
+  if (o.kind === "totem" || o.kind === "watchtower") {
+    o.level = o.level ?? 1;
+    reveal(s, o.x + 0.5, o.y + 0.5, o.kind === "totem" ? totemRadius(o) : towerVision(o));
+  }
   recomputeFx(s);
   particles(s, o.x + 0.5, o.y + 0.5, "#d9973b", 10);
   addLog(s, `${def.name} terminé(e).`, "good");
@@ -925,6 +1033,15 @@ function updateColonist(s: GameState, p: Pawn, dtSim: number, simMin: number) {
     }
   }
 
+  // hors du territoire (camp détruit, frontières changées) : retour immédiat au camp
+  if (!inBounds(s, p.x, p.y)) {
+    if (p.job && (p.job.type === "work" || p.job.type === "haul")) s.reserved.delete(p.job.objId);
+    p.job = null; p.path = null;
+    const c = nearestCamp(s, p) ?? s.spawn;
+    if (goto(s, p, c.x, c.y)) { p.job = { type: "explore" }; p.stateLabel = "Rentre au camp"; }
+    return;
+  }
+
   // la nuit, les colons isolés rentrent au camp le plus proche (en suivant leurs traces)
   if (!p.job && isNight && p.repick <= 0) {
     const c = nearestCamp(s, p);
@@ -942,9 +1059,13 @@ function updateColonist(s: GameState, p: Pawn, dtSim: number, simMin: number) {
   if (moving) return;
 
   const job = p.job;
-  if (!job) { p.stateLabel = child ? "Flâne" : "Inactif"; return; }
+  if (!job) { p.stateLabel = child ? "Regarde les nuages" : "S'occupe au camp"; return; }
 
   switch (job.type) {
+    case "explore": {
+      if (!p.path) p.job = null;
+      break;
+    }
     case "track": {
       // arrivé sur la piste : cherche une proie alentour
       let prey: Pawn | null = null, pd = 12;
@@ -963,10 +1084,14 @@ function updateColonist(s: GameState, p: Pawn, dtSim: number, simMin: number) {
     case "wander": {
       if (p.repick <= 0) {
         p.repick = 1.5 + rand() * 2.5;
-        const tx = clamp(p.x + Math.floor(rand() * 7 - 3), 1, MAP_W - 2);
-        const ty = clamp(p.y + Math.floor(rand() * 7 - 3), 1, MAP_H - 2);
-        const path = findPath(s, p.x, p.y, tx, ty, p.team);
-        if (path && path.length <= 7) { p.path = path; p.pi = 0; }
+        for (let tries = 0; tries < 8; tries++) {
+          const tx = clamp(p.x + Math.floor(rand() * 9 - 4), 1, MAP_W - 2);
+          const ty = clamp(p.y + Math.floor(rand() * 9 - 4), 1, MAP_H - 2);
+          if (!inBounds(s, tx, ty)) continue;
+          const path = findPath(s, p.x, p.y, tx, ty, p.team);
+          if (path && path.length <= 8) { p.path = path; p.pi = 0; }
+          break;
+        }
       }
       break;
     }
@@ -1616,6 +1741,11 @@ export function update(s: GameState, dtReal: number, speedIdx: number, paused: b
     if (t.age > (t.team === "animal" ? TRAIL_ANIMAL_LIFE : TRAIL_COLONY_LIFE)) s.trails.delete(k);
   }
 
+  // les colons révèlent le brouillard autour d'eux
+  for (const p of s.pawns) {
+    if (p.team === "colony" && !p.dead) reveal(s, p.fx + 0.5, p.fy + 0.5, PAWN_VISION);
+  }
+
   regenNature(s, simMin);
   if (s.day >= s.nextWanderDay) tryWanderer(s);
 
@@ -1669,6 +1799,52 @@ export function techUnlocked(s: GameState, tech: string): boolean {
   return tech === "innate" || s.research.done.includes(tech as TechId);
 }
 
+/* ============================ Stockage & améliorations ============================ */
+export function storageUsed(s: GameState): number {
+  return RES_ORDER.reduce((a, r) => a + s.resources[r], 0);
+}
+export function storageCap(s: GameState): number {
+  return STORAGE_LEVELS[Math.min(STORAGE_LEVELS.length - 1, Math.max(0, s.storageLevel - 1))].cap;
+}
+export function upgradeStorage(s: GameState): "ok" | string {
+  if (s.storageLevel >= STORAGE_LEVELS.length) return "Niveau maximum atteint";
+  const next = STORAGE_LEVELS[s.storageLevel];
+  for (const [r, n] of Object.entries(next.cost)) {
+    if (s.resources[r as Res] < (n ?? 0)) return `${RES_INFO[r as Res].label} insuffisant`;
+  }
+  for (const [r, n] of Object.entries(next.cost)) s.resources[r as Res] -= n ?? 0;
+  s.storageLevel++;
+  addLog(s, `Stock amélioré (niv. ${s.storageLevel}) — capacité ${next.cap}.`, "good");
+  sfx.play("ui");
+  s.flash = 0.2;
+  return "ok";
+}
+export function upgradeAt(s: GameState, x: number, y: number): "ok" | string {
+  const id = s.tileObj.get(`${x},${y}`);
+  if (id === undefined) return "Rien à améliorer ici";
+  const o = s.objects.get(id);
+  if (!o || (o.kind !== "totem" && o.kind !== "watchtower")) return "Ce bâtiment ne s'améliore pas";
+  if (o.bp) return "Chantier en cours";
+  const lvl = o.level ?? 1;
+  if (lvl >= 3) return "Niveau maximum atteint";
+  const cost = UPGRADE_COSTS[o.kind][lvl];
+  for (const [r, n] of Object.entries(cost)) {
+    if (s.resources[r as Res] < (n ?? 0)) return `${RES_INFO[r as Res].label} insuffisant`;
+  }
+  for (const [r, n] of Object.entries(cost)) s.resources[r as Res] -= n ?? 0;
+  o.level = lvl + 1;
+  if (o.kind === "totem") {
+    reveal(s, o.x + 0.5, o.y + 0.5, TOTEM_RADIUS[o.level - 1]);
+    addLog(s, `Totem amélioré (niv. ${o.level}) — le camp s'agrandit (rayon ${TOTEM_RADIUS[o.level - 1]}).`, "good");
+  } else {
+    reveal(s, o.x + 0.5, o.y + 0.5, TOWER_VISION[o.level - 1]);
+    addLog(s, `Mirador amélioré (niv. ${o.level}) — vision ${TOWER_VISION[o.level - 1]}.`, "good");
+  }
+  particles(s, o.x + 0.5, o.y + 0.5, "#e8c05b", 14, 3);
+  sfx.play("ui");
+  return "ok";
+}
+
 /** Forge un outil (nécessite une forge construite). Retourne "ok" ou un message d'erreur. */
 export function craftTool(s: GameState, tool: ToolKind): "ok" | string {
   const def = TOOLS[tool];
@@ -1691,6 +1867,7 @@ export function buildAt(s: GameState, defId: string, x: number, y: number): "ok"
   const def = BUILD_DEFS[defId];
   if (!def) return "Construction inconnue";
   if (!inMap(x, y)) return "Hors carte";
+  if (!isSeen(s, x, y)) return "Brouillard — zone inexplorée";
   if (!techUnlocked(s, def.tech)) return "Technologie manquante";
   if (!terrainWalkable(s.terrain[idx(x, y)])) return "Terrain impossible";
   const existing = s.tileObj.get(`${x},${y}`);
@@ -1708,6 +1885,7 @@ export function buildAt(s: GameState, defId: string, x: number, y: number): "ok"
     hp: 1, maxHp: def.hp,
     bp: { def: defId, work: 0, workMax: 2 + Math.min(8, Object.values(def.cost).reduce((a, b) => a + (b ?? 0), 0) * 0.5) },
   });
+  reveal(s, x + 0.5, y + 0.5, 2);
   return "ok";
 }
 
@@ -1760,6 +1938,8 @@ export function baseLabel(s: GameState, o: GObj): string {
       const def = BUILD_DEFS[o.kind];
       if (!def) return "Objet";
       if (o.kind === "grave") return o.occupied ? `Tombe de ${o.occupied}` : "Tombe libre";
+      if (o.kind === "totem") return `Totem de camp — niv. ${o.level ?? 1}`;
+      if (o.kind === "watchtower") return `Mirador — niv. ${o.level ?? 1}`;
       return def.name;
     }
   }

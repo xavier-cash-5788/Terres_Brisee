@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Baby, ChevronRight, Dices, FlaskConical, Hammer, Heart, HelpCircle, ListChecks,
+  ArrowUpCircle, Baby, ChevronRight, Dices, FlaskConical, Hammer, Heart, HelpCircle, ListChecks,
   Lock, Moon, Pause, Play, Skull, Sun, Tent, Users, Volume2, VolumeX, X,
 } from "lucide-react";
 import {
   BUILD_DEFS, BUILD_ORDER, CAT_LABELS, DIFFICULTIES, RES_INFO, RES_ORDER, SEASONS,
-  SKILL_ORDER, STORYTELLERS, TECHS, TRAITS, WORK_INFO, WORK_ORDER,
+  SKILL_ORDER, STORAGE_LEVELS, STORYTELLERS, TECHS, TOTEM_RADIUS, TOWER_VISION, TRAITS,
+  UPGRADE_COSTS, WORK_INFO, WORK_ORDER,
 } from "./game/types";
 import type { BuildCat, GameState, Pawn, Res, SkillKey, WorkKey } from "./game/types";
 import {
   buildAt, cancelAt, createGame, demolish, randomColonyName, recallToCamp, startResearch,
-  techUnlocked, tileInfo, toggleSound, update,
+  storageCap, storageUsed, techUnlocked, tileInfo, toggleSound, update, upgradeAt, upgradeStorage,
 } from "./game/engine";
 import { renderGame, renderMinimap } from "./game/render";
 import type { View } from "./game/render";
@@ -189,6 +190,7 @@ function Game(props: { storyteller: number; difficulty: number; colonyName: stri
   const [build, setBuild] = useState<string | null>(null);
   const [demolishMode, setDemolishMode] = useState(false);
   const [sel, setSel] = useState<number | null>(null);
+  const [selTile, setSelTile] = useState<{ x: number; y: number } | null>(null);
   const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
   const [soundOn, setSoundOn] = useState(true);
   const [showHelp, setShowHelp] = useState(false);
@@ -198,6 +200,7 @@ function Game(props: { storyteller: number; difficulty: number; colonyName: stri
   const pausedRef = useRef(paused); pausedRef.current = paused;
   const speedRef = useRef(speed); speedRef.current = speed;
   const selRef = useRef(sel); selRef.current = sel;
+  const selTileRef = useRef(selTile); selTileRef.current = selTile;
 
   const g = () => gameRef.current!;
 
@@ -230,7 +233,7 @@ function Game(props: { storyteller: number; difficulty: number; colonyName: stri
       if (k === "1") setSpeed(1);
       if (k === "2") setSpeed(2);
       if (k === "3") setSpeed(3);
-      if (k === "escape") { setBuild(null); setDemolishMode(false); setSel(null); }
+      if (k === "escape") { setBuild(null); setDemolishMode(false); setSel(null); setSelTile(null); }
       if (k === "b") setTab("construire");
     };
     const kd = (e: KeyboardEvent) => onKey(e, true);
@@ -277,6 +280,7 @@ function Game(props: { storyteller: number; difficulty: number; colonyName: stri
       renderGame(ctx, gm, view, {
         hover: m.sx >= 0 && hx >= 0 && hy >= 0 && hx < MAP_W && hy < MAP_H ? { x: hx, y: hy } : null,
         build: buildRef.current, demolish: demolishRef.current, selectedId: selRef.current,
+        selTile: selTileRef.current,
       });
       if (mmRef.current) renderMinimap(mmRef.current, gm, view);
     };
@@ -340,8 +344,13 @@ function Game(props: { storyteller: number; difficulty: number; colonyName: stri
       const d = Math.hypot(p.fx - wx, p.fy + 0.5 - wy);
       if (d < bd) { bd = d; best = p; }
     }
-    if (best) { setSel(best.id); sfx.play("click"); }
-    else setSel(null);
+    if (best) { setSel(best.id); setSelTile(null); sfx.play("click"); }
+    else {
+      setSel(null);
+      const oid = gm.tileObj.get(`${tx},${ty}`);
+      if (oid !== undefined && gm.objects.has(oid)) { setSelTile({ x: tx, y: ty }); sfx.play("click"); }
+      else setSelTile(null);
+    }
   };
 
   const onMouseMove = (e: React.MouseEvent) => {
@@ -501,6 +510,85 @@ function Game(props: { storyteller: number; difficulty: number; colonyName: stri
         </div>
       )}
 
+      {/* ======== inspecteur de bâtiment ======== */}
+      {gm && selTile && (() => {
+        const oid = gm.tileObj.get(`${selTile.x},${selTile.y}`);
+        const o = oid !== undefined ? gm.objects.get(oid) : undefined;
+        if (!o) return null;
+        const def = BUILD_DEFS[o.kind];
+        const lvl = o.level ?? 1;
+        const upgradable = o.kind === "totem" || o.kind === "watchtower";
+        const upCost = upgradable && lvl < 3 ? UPGRADE_COSTS[o.kind as "totem" | "watchtower"][lvl] : null;
+        const canUp = upCost ? Object.entries(upCost).every(([r, n]) => gm.resources[r as Res] >= (n ?? 0)) : false;
+        return (
+          <div className="absolute right-[268px] top-[70px] z-20 w-[252px] rounded border border-[#3a3d44] bg-[#171a1ff7] p-3 shadow-[0_12px_34px_rgba(0,0,0,0.55)]">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="font-display text-[13.5px] font-extrabold leading-tight text-[#f2ead2]">
+                  {def?.name ?? "Objet"}
+                  {upgradable && <span className="ml-1.5 text-[#e09f3e]">· niv. {lvl}/3</span>}
+                </div>
+                {upgradable && (
+                  <div className="mt-1 flex gap-1">
+                    {[1, 2, 3].map((i) => (
+                      <span key={i} className={`h-1.5 w-6 rounded-full ${i <= lvl ? "bg-[#e09f3e]" : "bg-[#33363d]"}`} />
+                    ))}
+                  </div>
+                )}
+              </div>
+              <button onClick={() => setSelTile(null)} className="text-[#8f8a7a] transition-colors hover:text-[#e8e2d0]"><X size={15} /></button>
+            </div>
+
+            {o.bp ? (
+              <div className="mt-2 text-[11.5px] text-[#a8a294]">
+                <div>Chantier — {Math.floor((o.bp.work / o.bp.workMax) * 100)} %</div>
+                <div className="mt-1 h-1.5 overflow-hidden rounded bg-[#2a2d33]">
+                  <div className="h-full bg-[#e8c05b]" style={{ width: `${Math.min(100, (o.bp.work / o.bp.workMax) * 100)}%` }} />
+                </div>
+                <button onClick={() => { if (cancelAt(gm, o.x, o.y)) { sfx.play("demolish"); setSelTile(null); } }}
+                  className="mt-2 w-full rounded border border-[#7a5a30] bg-[#2a2115] py-1.5 text-[11px] font-bold text-[#e0b23e] transition-colors hover:bg-[#3a3018]">
+                  Annuler le chantier (remboursé)
+                </button>
+              </div>
+            ) : (
+              <>
+                {def && <p className="mt-2 text-[11.5px] leading-relaxed text-[#a8a294]">{def.desc}</p>}
+                {o.kind === "totem" && (
+                  <p className="mt-1.5 text-[11px] text-[#d8b878]">
+                    Cercle de camp : <b>rayon {TOTEM_RADIUS[lvl - 1]}</b> cases
+                    {lvl < 3 && <> → {TOTEM_RADIUS[lvl]} au niv. {lvl + 1}</>}
+                  </p>
+                )}
+                {o.kind === "watchtower" && (
+                  <p className="mt-1.5 text-[11px] text-[#9fd9c9]">
+                    Vision & chasse : <b>rayon {TOWER_VISION[lvl - 1]}</b> cases
+                    {lvl < 3 && <> → {TOWER_VISION[lvl]} au niv. {lvl + 1}</>}
+                  </p>
+                )}
+                {upCost && (
+                  <button onClick={() => { const r = upgradeAt(gm, o.x, o.y); if (r !== "ok") sfx.play("error"); }}
+                    disabled={!canUp}
+                    title={`Coût : ${Object.entries(upCost).map(([r, n]) => `${n} ${RES_INFO[r as Res].label}`).join(" + ")}`}
+                    className={`font-display mt-2 flex h-9 w-full items-center justify-center gap-1.5 rounded border text-[11.5px] font-extrabold uppercase tracking-wide transition-all ${
+                      canUp
+                        ? "border-[#e09f3e] bg-[#e09f3e] text-[#1c1508] hover:bg-[#f0b25b] shadow-[0_0_14px_rgba(224,159,62,0.35)]"
+                        : "border-[#33363d] bg-[#1e2126] text-[#5f5b50]"}`}>
+                    <ArrowUpCircle size={14} />
+                    Améliorer — {Object.entries(upCost).map(([r, n]) => `${n} ${RES_INFO[r as Res].label}`).join(" + ")}
+                  </button>
+                )}
+                {def && o.kind !== "zone" && (
+                  <button onClick={() => { if (demolish(gm, o.x, o.y)) { sfx.play("demolish"); setSelTile(null); } }}
+                    className="mt-1.5 w-full rounded border border-[#4a3038] bg-[#241a1d] py-1.5 text-[11px] font-bold text-[#d98a7a] transition-colors hover:bg-[#3a2126]">
+                    Démolir (récupère la moitié)
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })()}
+
       {/* ======== panneau colons (gauche, haut) ======== */}
       <div className="absolute left-2.5 top-[70px] z-10 w-[224px] space-y-1.5 overflow-y-auto pr-0.5" style={{ maxHeight: "calc(100vh - 300px)" }}>
         {colonists.map((p) => (
@@ -608,14 +696,15 @@ function Game(props: { storyteller: number; difficulty: number; colonyName: stri
               <button onClick={() => setShowHelp(false)} className="text-[#8f8a7a] hover:text-[#e8e2d0]"><X size={18} /></button>
             </div>
             <ul className="mt-4 space-y-2.5 text-[13px] leading-relaxed text-[#a8a294]">
-              <li><b className="text-[#d8cfae]">Caméra</b> — glisser (clic gauche/milieu/droit), molette pour zoomer, ZQSD/WASD/flèches.</li>
-              <li><b className="text-[#d8cfae]">Construire</b> — onglet Construire, choisissez puis cliquez (ou tracez en glissant pour murs, sols, parcelles…). Clic droit pour annuler l'outil.</li>
-              <li><b className="text-[#d8cfae]">Zone de stockage</b> — tracez-la en premier : sans elle, rien n'est entreposé.</li>
-              <li><b className="text-[#d8cfae]">Priorités</b> — dans l'onglet Priorités, cochez ce que chaque colon accepte de faire.</li>
-              <li><b className="text-[#d8cfae]">Familles</b> — les adultes de bon moral tombent amoureux ; les enfants grandissent (16 ans ≈ 48 jours) puis travaillent.</li>
+              <li><b className="text-[#d8cfae]">Territoire</b> — vos colons vivent dans le cercle doré du <b>totem</b> et n'ont pas le droit d'en sortir. Construisez d'autres totems pour fonder des avant-postes.</li>
+              <li><b className="text-[#d8cfae]">Brouillard</b> — la carte est voilée. Les colons explorent d'eux-mêmes ; un <b>mirador</b> révèle une large zone et étend le territoire de chasse.</li>
+              <li><b className="text-[#d8cfae]">Expansion</b> — posez un mirador en lisière du camp : son cercle turquoise repousse la frontière et permet de construire plus loin.</li>
+              <li><b className="text-[#d8cfae]">Améliorations</b> — cliquez sur un totem ou un mirador pour l'améliorer (niv. 3 max) : cercle plus grand, vision accrue. Le stockage s'améliore dans l'onglet Construire.</li>
+              <li><b className="text-[#d8cfae]">Chasse</b> — activez la priorité Combat : les chasseurs traquent la faune visible et suivent ses traces rousses au sol.</li>
+              <li><b className="text-[#d8cfae]">Jamais oisifs</b> — sans consigne, les colons glanent, cueillent, sèment, explorent ou patrouillent.</li>
+              <li><b className="text-[#d8cfae]">Zone de stockage</b> — tracez-la près du totem : sans elle, rien n'est entreposé. Capacité limitée, améliorable.</li>
+              <li><b className="text-[#d8cfae]">Familles</b> — les adultes de bon moral tombent amoureux ; les enfants grandissent (16 ans ≈ 48 jours) puis travaillent, avec l'XP héritée de leurs parents.</li>
               <li><b className="text-[#d8cfae]">Mémoire & ADN</b> — cliquez un colon pour lire ses traits, ses souvenirs et son moral.</li>
-              <li><b className="text-[#d8cfae]">Défense</b> — murs, portes, pièges et tourelles avant le premier raid. Les morts non enterrés pèsent sur les cœurs.</li>
-              <li><b className="text-[#d8cfae]">Technologies</b> — le savoir s'accumule chaque jour ; l'École double la recherche.</li>
               <li><b className="text-[#d8cfae]">Raccourcis</b> — Espace : pause · 1/2/3 : vitesse · B : construire · Échap : annuler.</li>
             </ul>
           </div>
@@ -762,6 +851,35 @@ function BuildTab(props: {
         </button>
         <span className="text-[10.5px] text-[#5f5b50]">Clic droit : quitter l'outil · glisser pour tracer</span>
       </div>
+      {props.gm && (() => {
+        const gm = props.gm;
+        const lvl = gm.storageLevel;
+        const used = storageUsed(gm), cap = storageCap(gm);
+        const next = lvl < STORAGE_LEVELS.length ? STORAGE_LEVELS[lvl] : null;
+        const canUp = next ? Object.entries(next.cost).every(([r, n]) => gm.resources[r as Res] >= (n ?? 0)) : false;
+        return (
+          <div className={`mb-2.5 flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 ${
+            used >= cap ? "border-[#d95d4a] bg-[#3a1512cc]" : "border-[#33363d] bg-[#1e2126]"}`}>
+            <div className="leading-tight">
+              <div className="font-display text-[11px] font-extrabold uppercase tracking-wider text-[#d8cfae]">Entrepôt · niv. {lvl}/3</div>
+              <div className="text-[10.5px] text-[#8f8a7a]">
+                Stock <span className={used >= cap ? "font-bold text-[#ff9d86]" : "text-[#d8cfae]"}>{used} / {cap}</span>
+                {used >= cap && " — plein, plus rien n'est entreposé !"}
+              </div>
+            </div>
+            {next ? (
+              <button onClick={() => { const r = upgradeStorage(gm); if (r === "ok") sfx.play("build"); }}
+                disabled={!canUp}
+                title={`Améliorer le stockage → capacité ${next.cap} · coût : ${Object.entries(next.cost).map(([r, n]) => `${n} ${RES_INFO[r as Res].label}`).join(" + ")}`}
+                className={`flex h-8 shrink-0 items-center gap-1 rounded border px-2 text-[10px] font-bold transition-colors ${
+                  canUp ? "border-[#e09f3e] bg-[#2b2517] text-[#f2c878] hover:bg-[#3a3018]" : "border-[#33363d] bg-[#1e2126] text-[#5f5b50]"}`}>
+                <ArrowUpCircle size={13} />
+                {Object.entries(next.cost).map(([r, n]) => `${n} ${RES_INFO[r as Res].label}`).join(" + ")}
+              </button>
+            ) : <span className="shrink-0 text-[9.5px] font-bold uppercase tracking-wider text-[#8fb565]">Maximum</span>}
+          </div>
+        );
+      })()}
       {cats.map((cat) => (
         <div key={cat} className="mb-2.5">
           <div className="font-display mb-1 text-[10px] font-bold uppercase tracking-[0.16em] text-[#8f8a7a]">{CAT_LABELS[cat]}</div>
