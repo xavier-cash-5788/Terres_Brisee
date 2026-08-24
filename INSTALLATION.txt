@@ -10,6 +10,18 @@ PREREQUIS COMMUNS
 - Un navigateur moderne (Chrome, Firefox, Edge...)
 
 
+RACCOURCI : INSTALLATION EN UN CLIC
+-----------------------------------
+Windows : double-cliquez sur  LANCER-JEU.bat
+Linux   : lancez              ./lancer-jeu.sh
+
+Ces lanceurs verifient Node.js, installent les dependances
+si besoin, lancent le jeu et ouvrent le navigateur tout seuls.
+
+Pour creer un VERITABLE fichier .exe Windows, lisez le guide
+CREER-UN-EXE.txt (3 methodes, dont une sans rien installer).
+
+
 ================================================================
 POUR LINUX (Ubuntu, Debian, Mint...)
 ================================================================

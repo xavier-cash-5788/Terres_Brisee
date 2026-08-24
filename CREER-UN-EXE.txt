@@ -1,0 +1,128 @@
+================================================================
+   TERRES BRISEES — CREER UN VRAI .EXE WINDOWS
+================================================================
+
+LE JEU CONTIENT DEJA :
+   LANCER-JEU.bat   -> double-clic = installe tout + lance le jeu
+                       (Windows, fonctionne immediatement)
+   lancer-jeu.sh    -> pareil sous Linux
+
+Ce fichier explique comment transformer ce lanceur en VERITABLE
+fichier .exe, avec trois methodes, de la plus simple a la plus
+complete.
+
+
+----------------------------------------------------------------
+METHODE 1 — Bat To Exe Converter (la plus simple, 5 minutes)
+----------------------------------------------------------------
+
+1. Telechargez le logiciel gratuit "Bat To Exe Converter"
+   (site officiel : battoexeconverter.com)
+2. Ouvrez-le et cliquez sur "Open" -> choisissez LANCER-JEU.bat
+   (dans le dossier du jeu)
+3. Reglages conseilles :
+      - Visibility : "Visible application" (garde la console,
+        pratique pour voir les logs et les erreurs)
+      - Icon : choisissez une icone .ico si vous en avez une
+      - Destination : laissez le dossier du jeu
+4. Cliquez sur "Compile"
+5. Resultat : LANCER-JEU.exe dans le dossier du jeu.
+
+Double-cliquez sur le .exe : il verifie Node.js, installe les
+dependances si besoin, lance le serveur et ouvre le navigateur.
+
+IMPORTANT : le .exe est un LANCEUR. Il doit rester dans le
+dossier du jeu (a cote de package.json). Vous pouvez deplacer
+ou copier TOUT le dossier ailleurs : le .exe continuera de
+fonctionner et re-installera ce qu'il faut.
+
+
+----------------------------------------------------------------
+METHODE 2 — IExpress (INCLUS dans Windows, rien a installer)
+----------------------------------------------------------------
+
+IExpress est un petit outil cache dans toutes les versions de
+Windows qui cree des .exe d'installation.
+
+1. Appuyez sur Windows + R, tapez :  iexpress  puis Entree
+2. Cochez "Create new Self Extraction Directive file" -> Suivant
+3. Cochez "Extract files only" -> Suivant
+4. Titre du paquet : "Terres Brisees" -> Suivant
+5. "No prompt" -> Suivant, puis "Do not display a license" -> Suivant
+6. Cliquez sur "Add" et ajoutez LANCER-JEU.bat -> Suivant
+7. Dans "Program to launch", choisissez : LANCER-JEU.bat -> Suivant
+8. "No message" -> Suivant, "Default (recommended)" -> Suivant
+9. "No message" -> Suivant, ne cochez rien -> Suivant
+10. Choisissez ou enregistrer le fichier .exe (dans le dossier
+    du jeu) -> Suivant -> Suivant -> "Create package"
+
+Resultat : un .exe qui lance le jeu. Comme pour la methode 1,
+gardez-le dans le dossier du jeu.
+
+
+----------------------------------------------------------------
+METHODE 3 — Electron : un VRAI installateur autonome
+----------------------------------------------------------------
+
+Cette methode produit un veritable installateur Windows
+(setup .exe) qui contient le jeu COMPLET et son propre
+navigateur : l'utilisateur n'a besoin de rien d'autre.
+C'est la methode des applications professionnelles.
+
+1. Dans le dossier du jeu, ouvrez un terminal et tapez :
+
+      npm install --save-dev electron electron-builder
+
+2. Creez un fichier "electron-main.cjs" dans le dossier du jeu
+   contenant exactement ceci :
+
+      const { app, BrowserWindow } = require("electron");
+      const path = require("path");
+      function createWindow() {
+        const win = new BrowserWindow({
+          width: 1400, height: 900,
+          title: "Terres Brisees",
+          webPreferences: { contextIsolation: true },
+        });
+        win.setMenuBarVisibility(false);
+        win.loadFile(path.join(__dirname, "dist", "index.html"));
+      }
+      app.whenReady().then(createWindow);
+      app.on("window-all-closed", () => app.quit());
+
+3. Ouvrez package.json et ajoutez/modifiez ces deux lignes :
+      - tout en haut :  "main": "electron-main.cjs",
+      - dans "scripts" :  "electron": "electron .",
+
+4. Construisez le jeu puis testez l'application :
+
+      npm run build
+      npx electron .
+
+   Le jeu doit s'ouvrir dans sa propre fenetre (sans navigateur).
+
+5. Creez l'installateur .exe :
+
+      npx electron-builder --win
+
+   Resultat dans le dossier "dist_electron" ou "release" :
+   un fichier "Terres Brisees Setup 1.0.0.exe" que vous pouvez
+   envoyer a n'importe qui — il installe le jeu et cree un
+   raccourci dans le menu Demarrer.
+
+Note : l'installateur Electron fait environ 90-150 Mo car il
+embarque un navigateur Chromium complet. C'est normal.
+
+
+----------------------------------------------------------------
+LAQUELLE CHOISIR ?
+----------------------------------------------------------------
+
+- Pour vous, sur votre PC .......... METHODE 1 ou 2 (5 min)
+- Pour distribuer le jeu a des amis
+  qui n'ont rien d'installe ........ METHODE 3 (Electron)
+
+Dans tous les cas, la version la plus rapide reste le double-
+clic sur LANCER-JEU.bat, deja pret dans le dossier du jeu.
+
+================================================================
