@@ -1,0 +1,178 @@
+================================================================
+   TERRES BRISEES — GUIDE D'INSTALLATION (Windows & Linux)
+   Simulateur de colonie — jouable dans le navigateur
+================================================================
+
+PREREQUIS COMMUNS
+-----------------
+- Node.js version 18 ou plus recente (npm est inclus avec)
+- Environ 300 Mo d'espace disque libre
+- Un navigateur moderne (Chrome, Firefox, Edge...)
+
+
+RACCOURCI : INSTALLATION EN UN CLIC
+-----------------------------------
+Windows : double-cliquez sur  LANCER-JEU.bat
+Linux   : lancez              ./lancer-jeu.sh
+
+Ces lanceurs verifient Node.js, installent les dependances
+si besoin, lancent le jeu et ouvrent le navigateur tout seuls.
+
+Pour creer un VERITABLE fichier .exe Windows, lisez le guide
+CREER-UN-EXE.txt (3 methodes, dont une sans rien installer).
+
+
+================================================================
+POUR LINUX (Ubuntu, Debian, Mint...)
+================================================================
+
+ETAPE 1 : Installer Node.js
+---------------------------
+sudo apt update
+sudo apt install nodejs npm
+
+Pour verifier que ca fonctionne :
+node -v
+npm -v
+(deux numeros de version doivent s'afficher)
+
+Si les versions sont trop anciennes (< 18), installez une
+version recente :
+curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+sudo apt install -y nodejs
+
+ETAPE 2 : Aller dans le dossier du jeu
+---------------------------------------
+Ouvrez un terminal (Ctrl + Alt + T) puis :
+
+cd ~/Bureau/"jeu  terre de loup"/workspace
+
+(remplacez ce chemin par celui de votre dossier, celui qui
+contient le fichier package.json)
+
+ETAPE 3 : Installer les dependances (une seule fois)
+-----------------------------------------------------
+npm install
+
+En cas d'erreur de permissions :
+sudo chown -R $USER ~/.npm
+npm install
+
+ETAPE 4 : Lancer le jeu
+------------------------
+npm run dev
+
+Ouvrez ensuite votre navigateur a l'adresse :
+http://localhost:5173
+
+Pour arreter le jeu : appuyez sur Ctrl + C dans le terminal.
+
+
+================================================================
+POUR WINDOWS
+================================================================
+
+ETAPE 1 : Installer Node.js
+---------------------------
+1. Allez sur https://nodejs.org
+2. Telechargez la version LTS (recommandee)
+3. Lancez l'installateur et suivez l'assistant (tout par defaut)
+
+Alternative en ligne de commande (PowerShell) :
+winget install OpenJS.NodeJS.LTS
+
+Verifiez dans PowerShell :
+node -v
+npm -v
+
+ETAPE 2 : Ouvrir PowerShell dans le dossier du jeu
+---------------------------------------------------
+1. Ouvrez l'explorateur de fichiers
+2. Allez dans le dossier du jeu (celui qui contient package.json)
+3. Cliquez dans la barre d'adresse, tapez "powershell"
+   et appuyez sur Entree
+
+ETAPE 3 : Installer les dependances (une seule fois)
+-----------------------------------------------------
+npm install
+
+Si Windows bloque les scripts ("execution policy"), executez
+d'abord cette commande, puis relancez npm install :
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+
+ETAPE 4 : Lancer le jeu
+------------------------
+npm run dev
+
+Ouvrez ensuite votre navigateur a l'adresse :
+http://localhost:5173
+
+Pour arreter le jeu : appuyez sur Ctrl + C dans PowerShell.
+
+
+================================================================
+VERSION COMPILEE (optionnel)
+================================================================
+
+Pour creer une version optimisee du jeu :
+
+npm run build
+
+Cela cree un dossier dist/. Servez-le ainsi :
+
+npx serve dist
+
+Puis ouvrez http://localhost:3000 dans votre navigateur.
+Ne double-cliquez PAS sur dist/index.html directement,
+ca ne marcherait pas.
+
+
+================================================================
+PROBLEMES FREQUENTS
+================================================================
+
+PROBLEME : "Port 3000 is already in use"
+SOLUTION : lancez sur un autre port :
+   npm run dev -- --port 5173
+   ou tuez le processus :
+   - Linux :  fuser -k 3000/tcp
+   - Windows : netstat -ano | findstr :3000
+               puis taskkill /PID <numero> /F
+
+PROBLEME : "npm: command not found" (Linux)
+SOLUTION : Node.js n'est pas installe. Reprenez l'etape 1.
+
+PROBLEME : erreurs de permissions npm (Linux)
+SOLUTION : sudo chown -R $USER ~/.npm
+
+PROBLEME : "EACCES" lors de npm install (Linux)
+SOLUTION : n'utilisez PAS sudo npm install. Corrigez les
+   permissions comme ci-dessus.
+
+PROBLEME : le navigateur affiche une page vide
+SOLUTION : verifiez que vous etes bien sur l'adresse indiquee
+   dans le terminal (souvent http://localhost:5173) et que
+   npm run dev tourne toujours.
+
+PROBLEME : le jeu est lent
+SOLUTION : fermez les autres onglets gourmands, et utilisez
+   la pause (Espace) quand vous ne jouez pas.
+
+
+================================================================
+COMMANDES DU JEU (rappel rapide)
+================================================================
+
+ZQSD / WASD / fleches ..... deplacer la camera
+Molette ................... zoomer / dezoomer
+Glisser la souris ......... deplacer la camera
+Clic droit ou Echap ....... annuler l'outil en cours
+Espace .................... pause
+Touches 1 2 3 4 ........... vitesse x1 x2 x3 x6
+B ......................... ouvrir Construire
+? ......................... guide du gouverneur
+
+
+================================================================
+BON GOUVERNORAT SUR LES TERRES BRISEES !
+================================================================
